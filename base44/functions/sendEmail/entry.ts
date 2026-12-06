@@ -1,7 +1,8 @@
 /**
- * Envío transaccional de facturas desde el Gmail conectado por cada usuario.
- * La operación está limitada a facturas de la empresa activa y registra el éxito
- * únicamente después de que Gmail confirme el envío.
+ * Envío transaccional de facturas a través del proveedor de correo de la app
+ * (Resend), sin depender de conexiones OAuth por usuario. La operación está
+ * limitada a facturas de la empresa activa y registra el éxito únicamente
+ * después de que el proveedor confirme el envío.
  */
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.38';
 import { sendInvoiceReminder } from './invoiceReminder.mjs';
@@ -16,7 +17,8 @@ function isTaxeaAccountDisabled(account) {
 }
 
 
-const GMAIL_CONNECTOR_ID = '6a1b49be4d83894815de65a2';
+const RESEND_ENDPOINT = 'https://api.resend.com/emails';
+const DEFAULT_FROM_EMAIL = 'facturas@taxeastrategies.es';
 const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -28,14 +30,6 @@ function bytesToBase64(bytes) {
     binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.length)));
   }
   return btoa(binary);
-}
-
-function encodeHeader(value) {
-  return `=?UTF-8?B?${bytesToBase64(new TextEncoder().encode(String(value || '')))}?=`;
-}
-
-function base64Lines(value) {
-  return value.match(/.{1,76}/g)?.join('\r\n') || '';
 }
 
 function safeFilename(value) {
@@ -136,30 +130,51 @@ function normalizeEmails(input, label, required = false) {
   return unique;
 }
 
-async function getGmailConnection(base44) {
-  try {
-    // El cliente se crea desde la petición autenticada: Base44 resuelve aquí
-    // la conexión OAuth del usuario actual, nunca un buzón global compartido.
-    const connection = await base44.asServiceRole.connectors.getCurrentAppUserConnection(GMAIL_CONNECTOR_ID);
-    return connection?.accessToken ? connection : null;
-  } catch {
-    return null;
+async function sendViaResend({ fromEmail, fromName, to, cc, bcc, subject, html, attachments }) {
+  const apiKey = Deno.env.get('RESEND_API_KEY');
+  if (!apiKey) {
+    throw Object.assign(new Error('El envío de correo no está configurado.'), { status: 503, code: 'email_not_configured' });
   }
-}
-
-async function getConnectedEmail(connection) {
-  const configured = connection?.connectionConfig?.email
-    || connection?.connectionConfig?.emailAddress
-    || connection?.connectionConfig?.accountEmail;
-  if (configured && EMAIL_RE.test(configured)) return configured;
-  // Fallback sin gmail.metadata: el endpoint OAuth2 funciona con userinfo.email
-  // aunque el proveedor no haya emitido un flujo OpenID completo.
-  const response = await fetch('https://www.googleapis.com/oauth2/v2/userinfo', {
-    headers: { Authorization: `Bearer ${connection.accessToken}` },
-  }).catch(() => null);
-  if (!response?.ok) return '';
-  const userinfo = await response.json().catch(() => ({}));
-  return EMAIL_RE.test(userinfo.email || '') ? userinfo.email : '';
+  const payload = {
+    from: `"${String(fromName || 'Taxea Portal').replace(/[\r\n"<>]/g, '')}" <${fromEmail}>`,
+    to,
+    subject,
+    html,
+  };
+  if (cc.length) payload.cc = cc;
+  if (bcc.length) payload.bcc = bcc;
+  if (attachments.length) {
+    payload.attachments = attachments.map(item => ({ filename: item.name, content: item.content }));
+  }
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 25000);
+  try {
+    const response = await fetch(RESEND_ENDPOINT, {
+      method: 'POST',
+      signal: controller.signal,
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const authFailed = response.status === 401 || response.status === 403;
+      throw Object.assign(new Error(data?.message || 'El proveedor de correo no ha aceptado el envío.'), {
+        status: authFailed ? 403 : 502,
+        code: authFailed ? 'email_auth_failed' : 'email_rejected',
+      });
+    }
+    if (typeof data?.id !== 'string' || !data.id) {
+      throw Object.assign(new Error('El proveedor de correo no confirmó el envío.'), { status: 502, code: 'email_send_failed' });
+    }
+    return data;
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw Object.assign(new Error('El envío del correo ha tardado demasiado. No se ha podido confirmar.'), { status: 504, code: 'email_timeout' });
+    }
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function loadAttachments(input, allowedUrl, requireInvoicePdf, context) {
@@ -204,43 +219,6 @@ async function loadAttachments(input, allowedUrl, requireInvoicePdf, context) {
   return loaded;
 }
 
-function buildRawMessage({ from, to, cc, bcc, subject, html, attachments }) {
-  const headers = [
-    `From: ${from}`,
-    `To: ${to.join(', ')}`,
-  ];
-  if (cc.length) headers.push(`Cc: ${cc.join(', ')}`);
-  if (bcc.length) headers.push(`Bcc: ${bcc.join(', ')}`);
-  headers.push(`Subject: ${encodeHeader(subject)}`, 'MIME-Version: 1.0');
-  const boundary = `taxea_${crypto.randomUUID()}`;
-  const htmlBase64 = base64Lines(bytesToBase64(new TextEncoder().encode(html)));
-  headers.push(`Content-Type: multipart/mixed; boundary="${boundary}"`, '');
-  const parts = [
-    `--${boundary}`,
-    'Content-Type: text/html; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    htmlBase64,
-  ];
-  for (const attachment of attachments) {
-    parts.push(
-      `--${boundary}`,
-      `Content-Type: ${attachment.mimeType}; name="${attachment.name}"`,
-      'Content-Transfer-Encoding: base64',
-      `Content-Disposition: attachment; filename="${attachment.name}"`,
-      '',
-      base64Lines(attachment.content),
-    );
-  }
-  parts.push(`--${boundary}--`, '');
-  return [...headers, ...parts].join('\r\n');
-}
-
-function toBase64Url(raw) {
-  return bytesToBase64(new TextEncoder().encode(raw))
-    .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
 Deno.serve(async (req) => {
   let base44;
   let user;
@@ -254,17 +232,15 @@ Deno.serve(async (req) => {
     if (!user?.id) return Response.json({ error: 'Unauthorized' }, { status: 401 });
     if (isTaxeaAccountDisabled(user)) return Response.json({ error: 'Acceso al portal suspendido.', code: 'ACCOUNT_DISABLED' }, { status: 403 });
     body = await req.json().catch(() => ({}));
-    const connection = await getGmailConnection(base44);
 
     if (body.action === 'status') {
-      if (!connection) return Response.json({ ok: true, connected: false, error: 'gmail_not_connected' });
-      const email = await getConnectedEmail(connection);
+      const configured = Boolean(Deno.env.get('RESEND_API_KEY'));
       return Response.json({
         ok: true,
-        connected: true,
-        email,
-        identity_available: Boolean(email),
-        scope: 'user',
+        configured,
+        connected: configured,
+        provider: 'resend',
+        email: DEFAULT_FROM_EMAIL,
       });
     }
 
@@ -282,7 +258,7 @@ Deno.serve(async (req) => {
     }
     if (body.action === 'reminder') {
       const reminderInvoice=await base44.asServiceRole.entities.Invoice.get(String(body.invoice_id||'')).catch(()=>null);
-      return await sendInvoiceReminder({service:base44.asServiceRole,user,company,invoice:reminderInvoice,connection,getConnectedEmail,buildRawMessage,toBase64Url,fetchImpl:fetch});
+      return await sendInvoiceReminder({service:base44.asServiceRole,user,company,invoice:reminderInvoice,fromEmail:DEFAULT_FROM_EMAIL,sendEmail:sendViaResend});
     }
     if (body.invoice_id) {
       invoice = await base44.asServiceRole.entities.Invoice.get(body.invoice_id).catch(() => null);
@@ -301,13 +277,6 @@ Deno.serve(async (req) => {
         return Response.json({ error: 'Documento no encontrado en la empresa activa.' }, { status: 404 });
       }
     }
-    if (!connection) {
-      return Response.json({
-        error: 'gmail_not_connected',
-        message: 'Conecta tu cuenta Gmail para enviar desde tu propio correo.',
-      }, { status: 403 });
-    }
-
     const to = normalizeEmails(body.to, 'Para', true);
     const cc = normalizeEmails(body.cc, 'CC');
     const bcc = normalizeEmails(body.bcc, 'CCO');
@@ -345,7 +314,7 @@ Deno.serve(async (req) => {
           duplicate: true,
           id: duplicate[0].provider_message_id || '',
           thread_id: duplicate[0].provider_thread_id || '',
-          via: 'gmail',
+          via: 'resend',
           from: duplicate[0].sender_email || '',
           attachment_count: duplicate[0].attachments?.length || 0,
         });
@@ -353,13 +322,11 @@ Deno.serve(async (req) => {
     }
 
     const attachments = await loadAttachments(body.attachments, allowedInvoicePdfUrl, Boolean(invoice), { service: base44.asServiceRole, user, companyId });
-    const connectedEmail = await getConnectedEmail(connection);
-    if (!connectedEmail) {
-      return Response.json({ error: 'gmail_identity_unavailable', message: 'No se pudo identificar el buzón Gmail conectado.' }, { status: 502 });
-    }
-    const senderName = String(body.from_name || 'Taxea Portal').replace(/[\r\n"]/g, '').slice(0, 100);
-    const raw = buildRawMessage({
-      from: `"${senderName}" <${connectedEmail}>`,
+    const fromEmail = DEFAULT_FROM_EMAIL;
+    const senderName = String(body.from_name || 'Taxea Portal').replace(/[\r\n"<>]/g, '').slice(0, 100) || 'Taxea Portal';
+    const delivery = await sendViaResend({
+      fromEmail,
+      fromName: senderName,
       to,
       cc,
       bcc,
@@ -367,34 +334,6 @@ Deno.serve(async (req) => {
       html,
       attachments,
     });
-    const gmailResponse = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${connection.accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ raw: toBase64Url(raw) }),
-    });
-    const gmailData = await gmailResponse.json().catch(() => ({}));
-    if (!gmailResponse.ok) {
-      const gmailMessage = gmailData.error?.message || 'Gmail no ha aceptado el envío.';
-      const gmailReasons = Array.isArray(gmailData.error?.errors)
-        ? gmailData.error.errors.map(item => item?.reason).filter(Boolean)
-        : [];
-      const apiDisabled = gmailReasons.includes('accessNotConfigured')
-        || /Gmail API has not been used|Gmail API.*disabled/i.test(gmailMessage);
-      const authorizationExpired = gmailResponse.status === 401
-        || gmailReasons.some(reason => ['authError', 'invalidCredentials'].includes(reason))
-        || (gmailResponse.status === 403 && (
-          gmailReasons.includes('insufficientPermissions')
-          || /insufficient authentication scopes/i.test(gmailMessage)
-        ));
-      throw Object.assign(new Error(gmailMessage), {
-        status: authorizationExpired ? 403 : apiDisabled ? 503 : 502,
-        code: authorizationExpired
-          ? 'gmail_authorization_expired'
-          : apiDisabled
-            ? 'gmail_api_not_enabled'
-            : 'gmail_send_failed',
-      });
-    }
 
     const now = new Date().toISOString();
     let trackingWarning = '';
@@ -413,9 +352,9 @@ Deno.serve(async (req) => {
         pdf_attachment_name: attachments[0]?.name || '',
         sent_at: now,
         sent_by: user.full_name || user.email || 'Usuario',
-        sender_email: connectedEmail,
-        provider_message_id: gmailData.id || '',
-        provider_thread_id: gmailData.threadId || '',
+        sender_email: fromEmail,
+        provider_message_id: delivery.id || '',
+        provider_thread_id: '',
         idempotency_key: idempotencyKey || '',
         delivery_status: 'enviada',
         to_was_manual: Boolean(body.to_was_manual),
@@ -427,22 +366,21 @@ Deno.serve(async (req) => {
         company_id: companyId,
         event_type: 'email_enviado',
         event_label: 'Email enviado',
-        event_detail: `Enviado a ${to.join(', ')} · PDF adjunto · Gmail ${connectedEmail}`,
+        event_detail: `Enviado a ${to.join(', ')} · PDF adjunto · ${fromEmail}`,
         created_at: now,
         created_by: user.full_name || user.email || 'Usuario',
         origin: 'manual',
       });
     } catch (trackingError) {
       trackingWarning = 'El correo se envió, pero parte de la trazabilidad no pudo guardarse.';
-      console.error('[sendEmail] tracking after Gmail success:', trackingError);
+      console.error('[sendEmail] tracking after provider success:', trackingError);
     }
 
     return Response.json({
       ok: true,
-      id: gmailData.id,
-      thread_id: gmailData.threadId,
-      via: 'gmail',
-      from: connectedEmail,
+      id: delivery.id,
+      via: 'resend',
+      from: fromEmail,
       attachment_count: attachments.length,
       warning: trackingWarning || undefined,
     });

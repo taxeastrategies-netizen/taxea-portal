@@ -9,9 +9,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 
-const GMAIL_CONNECTOR_ID = '6a1b49be4d83894815de65a2';
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
 const isValidEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;',
@@ -100,74 +97,12 @@ export default function SendDocumentEmailModal({ open, onOpenChange, doc, docTyp
   const [sent, setSent] = useState(false);
   const [error, setError] = useState('');
   const [noEmailWarning, setNoEmailWarning] = useState(false);
-  const [gmailConnected, setGmailConnected] = useState(null);
-  const [gmailEmail, setGmailEmail] = useState('');
-  const [connectingGmail, setConnectingGmail] = useState(false);
-
-  const refreshGmailStatus = async () => {
-    try {
-      const response = await base44.functions.invoke('sendEmail', { action: 'status' });
-      const status = response?.data || response;
-      setGmailConnected(Boolean(status?.connected));
-      setGmailEmail(status?.email || '');
-      return Boolean(status?.connected);
-    } catch {
-      setGmailConnected(false);
-      setGmailEmail('');
-      return false;
-    }
-  };
-
-  const handleConnectGmail = async () => {
-    setError('');
-    setConnectingGmail(true);
-    try {
-      const redirectUrl = await base44.connectors.connectAppUser(GMAIL_CONNECTOR_ID);
-      const popup = window.open(redirectUrl, 'taxea_gmail_oauth', 'popup,width=560,height=720');
-      if (!popup) {
-        window.location.assign(redirectUrl);
-        return;
-      }
-      const deadline = Date.now() + 120000;
-      let popupClosedAt = 0;
-      let connected = false;
-      while (Date.now() < deadline) {
-        await sleep(1500);
-        connected = await refreshGmailStatus();
-        if (connected) { try { popup.close(); } catch {} break; }
-        if (popup.closed && !popupClosedAt) popupClosedAt = Date.now();
-        // El callback puede cerrar la ventana antes de que Base44 persista el token.
-        if (popupClosedAt && Date.now() - popupClosedAt >= 30000) break;
-      }
-      if (!connected) connected = await refreshGmailStatus();
-      if (!connected) setError('No se completó la autorización de Gmail. Vuelve a intentarlo y acepta los permisos de envío.');
-    } catch (e) {
-      setError(e?.message || 'No se pudo iniciar la conexión con Gmail.');
-    } finally {
-      setConnectingGmail(false);
-    }
-  };
-
-  const handleDisconnectGmail = async () => {
-    setConnectingGmail(true);
-    try {
-      await base44.connectors.disconnectAppUser(GMAIL_CONNECTOR_ID);
-      setGmailConnected(false);
-      setGmailEmail('');
-    } catch (e) {
-      setError(e?.message || 'No se pudo desconectar Gmail.');
-    } finally {
-      setConnectingGmail(false);
-    }
-  };
 
   useEffect(() => {
     if (!open || !doc) return;
     setSent(false); setError('');
     setSubject(buildSubject(doc, docType, company));
     loadClientEmail();
-    setGmailConnected(null);
-    refreshGmailStatus();
   }, [open, doc?.id]);
 
   const loadClientEmail = async () => {
@@ -222,9 +157,8 @@ export default function SendDocumentEmailModal({ open, onOpenChange, doc, docTyp
       onSent?.();
     } catch (e) {
       const errCode = e?.response?.data?.error || '';
-      if (errCode === 'gmail_not_connected' || errCode === 'gmail_authorization_expired') {
-        setGmailConnected(false);
-        setError('Conecta tu cuenta Gmail para poder enviar emails desde tu propio correo.');
+      if (errCode === 'email_not_configured' || errCode === 'email_auth_failed') {
+        setError('El envío de correo no está disponible ahora mismo. Avisa al administrador del portal.');
       } else {
         setError(e?.response?.data?.message || e?.response?.data?.error || e.message || 'No se pudo enviar el email. Inténtalo de nuevo.');
       }
@@ -254,29 +188,6 @@ export default function SendDocumentEmailModal({ open, onOpenChange, doc, docTyp
           </div>
         ) : (
           <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-            {/* Estado Gmail */}
-            {gmailConnected === false && (
-              <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5">
-                <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <p className="text-xs font-semibold text-amber-800">Gmail no conectado</p>
-                  <p className="text-xs text-amber-700 mt-0.5">Conecta tu Gmail para enviar desde tu propio correo.</p>
-                </div>
-                <button type="button" onClick={handleConnectGmail} disabled={connectingGmail}
-                  className="text-xs bg-amber-600 text-white px-3 py-1.5 rounded-lg font-medium hover:bg-amber-700 disabled:opacity-50 flex-shrink-0">
-                  {connectingGmail ? 'Conectando…' : 'Conectar Gmail'}
-                </button>
-              </div>
-            )}
-            {gmailConnected === true && (
-              <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
-                <p className="text-xs font-semibold text-emerald-800 flex-1">Enviarás desde{gmailEmail ? ` ${gmailEmail}` : ' tu Gmail'}</p>
-                <button type="button" onClick={handleDisconnectGmail} disabled={connectingGmail}
-                  className="text-[10px] text-emerald-700 hover:underline disabled:opacity-50">Desconectar</button>
-              </div>
-            )}
-
             {noEmailWarning && (
               <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5">
                 <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
@@ -319,7 +230,7 @@ export default function SendDocumentEmailModal({ open, onOpenChange, doc, docTyp
         {!sent && (
           <div className="flex items-center justify-between px-5 py-3 border-t border-border flex-shrink-0 bg-secondary/30">
             <Button variant="outline" onClick={() => onOpenChange(false)} disabled={sending} className="h-8 text-sm">Cancelar</Button>
-            <Button onClick={handleSend} disabled={sending || to.length === 0 || gmailConnected !== true} className="bg-primary hover:bg-primary/90 h-8 text-sm gap-2">
+            <Button onClick={handleSend} disabled={sending || to.length === 0} className="bg-primary hover:bg-primary/90 h-8 text-sm gap-2">
               {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
               {sending ? 'Enviando…' : 'Enviar'}
             </Button>

@@ -1,4 +1,3 @@
-
 import NativeSelect from "@/components/ui/NativeSelect";
 /**
  * SendInvoiceDocumentModal V2 — Email premium HTML, adjunto PDF obligatorio, enlace público
@@ -11,14 +10,6 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent } from '@/components/ui/dialog';
 import { buildPremiumInvoiceEmail, buildReceivedInvoiceEmail, buildEmailSubject, ensureInvoicePdf } from './invoicePremiumEmail';
-
-const GMAIL_CONNECTOR_ID = '6a1b49be4d83894815de65a2';
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-async function getCurrentGmailStatus() {
-  const response = await base44.functions.invoke('sendEmail', { action: 'status' });
-  return response?.data || response;
-}
 
 const TEMPLATES = [
   { id: 'envio_factura',  label: 'Envío de factura' },
@@ -113,72 +104,8 @@ export default function SendInvoiceDocumentModal({ open, onOpenChange, invoice, 
   const [copiedLink, setCopiedLink] = useState(false);
   const [showPreview, setShowPreview] = useState(false);
   const [previewHtml, setPreviewHtml] = useState('');
-  const [gmailConnected, setGmailConnected] = useState(null); // null=checking, true, false
-  const [gmailEmail, setGmailEmail] = useState('');
-  const [connectingGmail, setConnectingGmail] = useState(false);
   const [sendRequestId, setSendRequestId] = useState('');
   const isReceived = invoice?.tipo === 'recibida';
-
-  const refreshGmailStatus = async () => {
-    try {
-      const status = await getCurrentGmailStatus();
-      setGmailConnected(Boolean(status?.connected));
-      setGmailEmail(status?.email || '');
-      return Boolean(status?.connected);
-    } catch {
-      setGmailConnected(false);
-      setGmailEmail('');
-      return false;
-    }
-  };
-
-  const handleConnectGmail = async () => {
-    setError('');
-    setConnectingGmail(true);
-    try {
-      const redirectUrl = await base44.connectors.connectAppUser(GMAIL_CONNECTOR_ID);
-      const popup = window.open(redirectUrl, 'taxea_gmail_oauth', 'popup,width=560,height=720');
-      if (!popup) {
-        window.location.assign(redirectUrl);
-        return;
-      }
-      const deadline = Date.now() + 120000;
-      let popupClosedAt = 0;
-      let connected = false;
-      while (Date.now() < deadline) {
-        await sleep(1500);
-        connected = await refreshGmailStatus();
-        if (connected) {
-          try { popup.close(); } catch {}
-          break;
-        }
-        if (popup.closed && !popupClosedAt) popupClosedAt = Date.now();
-        // El callback puede cerrar la ventana antes de que Base44 persista el token.
-        // Seguimos comprobando durante 30 s para absorber esa propagación.
-        if (popupClosedAt && Date.now() - popupClosedAt >= 30000) break;
-      }
-      if (!connected) connected = await refreshGmailStatus();
-      if (!connected) setError('No se completó la autorización de Gmail. Vuelve a pulsar “Conectar Gmail” y acepta los permisos de envío.');
-    } catch (e) {
-      setError(e?.message || 'No se pudo iniciar la conexión con Gmail.');
-    } finally {
-      setConnectingGmail(false);
-    }
-  };
-
-  const handleDisconnectGmail = async () => {
-    setError('');
-    setConnectingGmail(true);
-    try {
-      await base44.connectors.disconnectAppUser(GMAIL_CONNECTOR_ID);
-      setGmailConnected(false);
-      setGmailEmail('');
-    } catch (e) {
-      setError(e?.message || 'No se pudo desconectar Gmail.');
-    } finally {
-      setConnectingGmail(false);
-    }
-  };
 
   useEffect(() => {
     if (!open || !invoice) return;
@@ -191,11 +118,8 @@ export default function SendInvoiceDocumentModal({ open, onOpenChange, invoice, 
     initPublicLink();
     setTemplateId('envio_factura');
     setSubject(buildEmailSubject(invoice, company, 'envio_factura'));
-    // Pre-generar PDF en segundo plano al abrir el modal y comprobar
-    // la conexión Gmail individual del usuario actual.
-    setGmailConnected(null);
+    // Pre-generar PDF en segundo plano al abrir el modal.
     setSendRequestId(crypto.randomUUID());
-    refreshGmailStatus();
 
     if (!initialPdfUrl && invoice.tipo !== 'recibida') {
       setPreparingPdf(true);
@@ -351,12 +275,8 @@ export default function SendInvoiceDocumentModal({ open, onOpenChange, invoice, 
     } catch (e) {
       const errCode = e?.response?.data?.error || '';
       const errMessage = e?.response?.data?.message || e?.response?.data?.error || e.message;
-      if (errCode === 'gmail_not_connected' || errCode === 'gmail_authorization_expired') {
-        setGmailConnected(false);
-        setGmailEmail('');
-        setError(errCode === 'gmail_authorization_expired'
-          ? 'La autorización de Gmail ha caducado o fue revocada. Vuelve a conectar tu cuenta.'
-          : 'Conecta tu cuenta Gmail para poder enviar emails desde tu propio correo.');
+      if (errCode === 'email_not_configured' || errCode === 'email_auth_failed') {
+        setError('El envío de correo no está disponible ahora mismo. Avisa al administrador del portal.');
       } else {
         setError(errMessage || 'No se ha podido enviar el correo. La factura no se ha marcado como enviada.');
       }
@@ -391,34 +311,6 @@ export default function SendInvoiceDocumentModal({ open, onOpenChange, invoice, 
             </div>
           ) : (
             <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-
-              {/* Estado Gmail */}
-              {gmailConnected === false && (
-                <div className="flex items-start gap-2 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5">
-                  <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
-                  <div className="flex-1">
-                    <p className="text-xs font-semibold text-amber-800">Gmail no conectado</p>
-                    <p className="text-xs text-amber-700 mt-0.5">Conecta tu cuenta Gmail para enviar facturas desde tu propio correo.</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={handleConnectGmail}
-                    disabled={connectingGmail}
-                    className="text-xs bg-amber-600 text-white px-3 py-1.5 rounded-lg font-medium hover:bg-amber-700 disabled:opacity-50 flex-shrink-0">
-                    {connectingGmail ? 'Conectando…' : 'Conectar Gmail'}
-                  </button>
-                </div>
-              )}
-              {gmailConnected === true && (
-                <div className="flex items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">
-                  <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 flex-shrink-0" />
-                  <p className="text-xs font-semibold text-emerald-800 flex-1">Enviarás desde{gmailEmail ? ` ${gmailEmail}` : ' tu Gmail'}</p>
-                  <button type="button" onClick={handleDisconnectGmail} disabled={connectingGmail}
-                    className="text-[10px] text-emerald-700 hover:underline disabled:opacity-50">
-                    Desconectar
-                  </button>
-                </div>
-              )}
 
               {/* Estado del PDF */}
               {preparingPdf && (
@@ -583,7 +475,7 @@ export default function SendInvoiceDocumentModal({ open, onOpenChange, invoice, 
               <Button variant="outline" onClick={() => onOpenChange(false)} disabled={sending} className="h-8 text-sm">
                 Cancelar
               </Button>
-              <Button onClick={handleSend} disabled={sending || preparingPdf || to.length === 0 || gmailConnected !== true || !pdfReady || !publicLink}
+              <Button onClick={handleSend} disabled={sending || preparingPdf || to.length === 0 || !pdfReady || !publicLink}
                 className="bg-primary hover:bg-primary/90 h-8 text-sm gap-2">
                 {sending ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
                 {sending

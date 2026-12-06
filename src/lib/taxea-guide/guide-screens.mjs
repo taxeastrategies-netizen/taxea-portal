@@ -24,10 +24,10 @@ export const GUIDE_SCREENS = {
   },
   'enviar-factura': {
     title: 'Enviar por email', layout: 'form',
-    controls: [['Conectar Gmail', 1]],
+    controls: [],
     fields: [['Para', 'cliente@ejemplo.invalid', 2], ['Asunto', 'Factura F-2026-0042', 2], ['Adjunto', 'F-2026-0042.pdf', 3]],
     actions: [['Enviar por email', 3, 'primary']],
-    notes: [marker('Cuenta remitente', 'Si falta conectar Gmail, autoriza la cuenta y vuelve a la factura.'), marker('Destinatario y asunto', 'Verifica a quién va dirigido el correo y qué documento estás enviando.'), marker('Adjunto y envío', 'Comprueba el PDF. Envía una vez y espera la confirmación.')],
+    notes: [marker('Remitente', 'El correo sale desde facturas@taxeastrategies.es; no hace falta conectar ninguna cuenta.'), marker('Destinatario y asunto', 'Verifica a quién va dirigido el correo y qué documento estás enviando.'), marker('Adjunto y envío', 'Comprueba el PDF. Envía una vez y espera la confirmación.')],
   },
   'anular-factura': {
     title: 'Facturas emitidas', layout: 'table',

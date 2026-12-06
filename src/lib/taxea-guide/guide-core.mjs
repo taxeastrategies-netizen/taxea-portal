@@ -43,12 +43,12 @@ export const tax = { id: 'fiscalidad', title: 'Fiscalidad y Contabilidad', descr
     'Si necesitas seguir editando, guarda un borrador cuando esté disponible. Cuando el documento sea definitivo, confirma la emisión.',
     'Abre la factura emitida y comprueba el número, el PDF y el QR tributario generado en el flujo aplicable. Confirma aparte el estado de cobro.'
   ], 'La confirmación la realiza quien emite. El QR o la huella de la factura no acreditan por sí solos una remisión aceptada por la Administración.', 'nueva factura venta crear emitir correlativo numeración iva igic irpf verifactu hash borrador'),
-  a('enviar-factura', 'Enviar una factura o compartirla', '/tax-accounting/facturas', 'Envía la factura desde Gmail o comparte el documento con el destinatario correcto.', [
+  a('enviar-factura', 'Enviar una factura o compartirla', '/tax-accounting/facturas', 'Envía la factura por correo desde el portal o comparte el documento con el destinatario correcto.', [
     'Abre la factura definitiva y elige Enviar por email desde su panel o menú de acciones.',
-    'Si se muestra Conectar Gmail, autoriza en Google la cuenta remitente y vuelve al portal. Comprueba que el panel reconoce la conexión.',
+    'El correo sale desde facturas@taxeastrategies.es: no hay que conectar ninguna cuenta de correo.',
     'Revisa destinatario, asunto, mensaje y adjunto. Envía una vez y espera la confirmación.',
     'Si prefieres compartirla sin usar el correo del portal, descarga el PDF o usa la opción de enlace público cuando esté habilitada.'
-  ], 'Antes de reenviar tras un error, comprueba el estado del envío y la carpeta Enviados de Gmail. Comparte los enlaces públicos solo con quien deba ver la factura.', 'gmail correo email enviar pdf enlace público adjunto oauth google'),
+  ], 'Antes de reenviar tras un error, comprueba el registro de envío en la ficha de la factura. Comparte los enlaces públicos solo con quien deba ver la factura.', 'correo email enviar pdf enlace público adjunto'),
   a('cobrar-pagar', 'Registrar un cobro o un pago', '/tax-accounting/facturas', 'Actualiza el pendiente de una factura con la fecha y el importe reales.', [
     'Abre la emitida que has cobrado o la recibida que has pagado. Comprueba el importe que sigue pendiente.',
     'Si tienes ese apunte en el banco conectado, usa Conciliar y escoge el movimiento correspondiente. Revisa fecha, cuenta, tercero, signo e importe.',
