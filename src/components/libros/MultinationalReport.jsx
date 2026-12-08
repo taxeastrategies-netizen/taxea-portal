@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, ComposedChart, Legend, Line, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ArrowDownRight, ArrowUpRight, ArrowRight, Building2, CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Download, FileText, Globe2, Info, Loader2, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
@@ -13,7 +13,8 @@ const fmt=(n,decimals=0)=>n==null?'—':Number(n).toLocaleString('es-ES',{minimu
 const eur=n=>n==null?'Sin datos':fmt(n,2)+' €';
 const short=n=>Math.abs(n)>=1000000?fmt(n/1000000,1)+' M':Math.abs(n)>=1000?fmt(n/1000,0)+' mil':fmt(n);
 const pct=n=>n==null?'—':fmt(n,1)+' %';
-const tabs=[['overview','Visión ejecutiva'],['pnl','Resultados'],['balance','Balance'],['cash','Cash flow'],['business','Negocio'],['fiscal','Fiscal y control'],['sources','Fuentes y metodología']];
+const CfoWorkspace = lazy(() => import('./CfoWorkspace'));
+const tabs=[['overview','Visión ejecutiva'],['pnl','Resultados'],['balance','Balance'],['cash','Cash flow'],['business','Negocio'],['fiscal','Fiscal y control'],['sources','Fuentes y metodología'],['cfo','Dirección financiera']];
 const periodLabel=r=>`${r.window.start.split('-').reverse().join('/')} — ${r.window.end.split('-').reverse().join('/')}`;
 
 export default function MultinationalReport({company,year,quarter,userId}) {
@@ -48,6 +49,9 @@ export function ReportView({report:r,loading,refreshing,error,onRefresh,controls
   const [tab,setTab]=useState('overview'),[detail,setDetail]=useState(null),[exporting,setExporting]=useState(''),[exportError,setExportError]=useState('');
   const [basis,setBasis]=useState('accounting');
   const [download,setDownload]=useState(null);
+  const [cfoOpened, setCfoOpened] = useState(false);
+  const cfoReport = useRef(null);
+  if (r) cfoReport.current = r;
   const exportContextRef=useRef('');
   exportContextRef.current=r?`${r.companyId}:${r.generatedAt}:${r.window.start}:${r.window.end}:${r.segment}`:'';
   useEffect(()=>()=>{exportContextRef.current='';},[]);
@@ -70,7 +74,7 @@ export function ReportView({report:r,loading,refreshing,error,onRefresh,controls
     {(error||exportError)&&<div role="alert" className="mr-warning">{error?'No se pudo actualizar el informe. '+error:exportError} {r&&'La información visible corresponde a la última lectura; las descargas se habilitarán al actualizar.'}</div>}
     {loading&&!r?<div className="mr-loading" role="status"><Loader2 size={26} className="animate-spin"/><h3>Conectando las piezas de tu negocio</h3><p>Contabilidad, facturas y tesorería de la empresa seleccionada.</p></div>:r?<>
       <div className="mr-status"><span><span className="mr-status-dot"/> Datos propios · {new Date(r.generatedAt).toLocaleString('es-ES')}</span><button onClick={()=>setTab('sources')}><ShieldCheck size={13}/>{r.quality.confirmed} asientos · {r.quality.documentCount} documentos · ver cobertura <ArrowRight size={12}/></button></div>
-      <nav className="mr-tabs" aria-label="Secciones del informe">{tabs.map(([key,label])=><button key={key} aria-current={tab===key?'page':undefined} onClick={()=>setTab(key)} className={tab===key?'active':''}>{label}</button>)}</nav>
+      <nav className="mr-tabs" aria-label="Secciones del informe">{tabs.map(([key,label])=><button key={key} aria-current={tab===key?'page':undefined} onClick={() => { setTab(key); if (key === 'cfo') setCfoOpened(true); }} className={tab===key?'active':''}>{label}</button>)}</nav>
       {(r.quality.excluded>0||r.quality.fxExcluded>0||!r.pnl.available)&&<div className="mr-context"><Info size={16}/><span>{!r.pnl.available?'Aún no hay asientos confirmados válidos en este período. Puedes explorar la actividad documental; los indicadores contables no se estiman a partir de ella. ':''}{r.quality.excluded>0?`${r.quality.excluded} asientos excluidos por incidencias. `:''}{r.quality.fxExcluded>0?`${r.quality.fxExcluded} documentos sin conversión verificable a EUR. `:''}<button onClick={()=>setTab('sources')}>Ver fuentes</button></span></div>}
       {tab==='overview'&&<>
         <div className="mr-section-head"><div><span className="mr-eyebrow">01 / EXECUTIVE OVERVIEW</span><h3>Decisiones con perspectiva.</h3></div><div className="mr-switch" aria-label="Fuente de resultados"><button onClick={()=>setBasis('accounting')} className={!documentBasis?'active':''}>Contabilidad</button><button onClick={()=>setBasis('documents')} className={documentBasis?'active':''}>Facturación</button></div></div>
@@ -121,8 +125,9 @@ export function ReportView({report:r,loading,refreshing,error,onRefresh,controls
         {!!r.sources.excluded.length&&<Card title="Asientos excluidos" eyebrow="INCIDENCIAS"><DataTable rows={r.sources.excluded} columns={[["date","Fecha"],["number","Asiento"],["reason","Motivo"]]}/></Card>}
         <Card title="Cómo se construye este informe" eyebrow="METHODOLOGY & SCOPE"><div className="mr-methods">{[['pnl','Cuenta de resultados'],['ebitda','EBITDA'],['balance','Balance'],['cashflow','Cash flow'],['management','Facturación'],['aging','Vencimientos'],['segments','Líneas de negocio'],['fiscal','Fiscalidad'],['scope','Alcance del informe']].map(([key,label])=><div key={key}><h4>{label}</h4><p>{r.methodology[key]}</p></div>)}</div><div className="mr-references">{r.methodology.references.map(ref=><a href={ref.url} key={ref.url} target="_blank" rel="noopener noreferrer">{ref.label} ↗</a>)}</div></Card>
       </>}
-      <footer className="mr-footer"><span>TAXEA STRATEGIES <span> / </span> MULTINATIONAL REPORT</span><p>Informe de gestión · {r.currency} · una empresa · fuentes verificables. No sustituye cuentas anuales, auditoría ni presentación tributaria.</p></footer>
     </>:null}
+    {cfoOpened && cfoReport.current && <div hidden={tab !== 'cfo' || !r}><Suspense fallback={<p role="status" className="mr-empty">Cargando Dirección financiera…</p>}><CfoWorkspace report={cfoReport.current} sourceReady={Boolean(r && !error && !refreshing)} /></Suspense></div>}
+    {r && <footer className="mr-footer"><span>TAXEA STRATEGIES <span> / </span> MULTINATIONAL REPORT</span><p>Informe de gestión · {r.currency} · una empresa · fuentes verificables. No sustituye cuentas anuales, auditoría ni presentación tributaria.</p></footer>}
     {detail&&<DetailModal detail={detail} onClose={()=>setDetail(null)}/>}
   </section>;
 }
