@@ -24,6 +24,7 @@ export function cashForecast({ asOf, opening, minimum = 0, invoices = [], events
   const rows = Array.from({ length: 13 }, (_, i) => ({
     week: i + 1, start: iso(start + (i * 7 + 1) * DAY), end: iso(start + (i * 7 + 7) * DAY),
     invoiceIn: 0, invoiceOut: 0, plannedIn: 0, plannedOut: 0,
+    inflows: 0, outflows: 0, net: 0, opening: null, balance: null,
   }));
   const unscheduled = [];
   let beyondHorizon = 0;
@@ -190,7 +191,7 @@ export function debtCapacity({ cashAvailable, existingService, target, rate, mon
   return { annualRoom: money(annualRoom), monthlyRoom: money(monthlyRoom), principal: money(r ? monthlyRoom * -Math.expm1(-term * Math.log1p(r)) / r : monthlyRoom * term) };
 }
 
-export function discountedValue({ flows, rate, growth, netDebt }) {
+export function discountedValue({ flows, rate, growth, netDebt = null }) {
   const r = numberOrNull(rate), g = numberOrNull(growth), debt = numberOrNull(netDebt);
   const values = Array.isArray(flows) ? flows.map(numberOrNull) : [];
   if (r === null || g === null || r <= 0 || r > 100 || g <= -100 || r - g < 0.1 || !values.length || values.includes(null) || values.at(-1) <= 0) return null;

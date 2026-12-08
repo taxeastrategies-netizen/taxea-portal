@@ -37,9 +37,9 @@ function Card({ title, children }) {
   return <article className="mr-card"><header className="mr-card-head"><h3>{title}</h3></header>{children}</article>;
 }
 
-function Field({ label, value, onChange, type = 'number', step = 'any', min }) {
+function Field({ label, value, onChange, type = 'number', step = 'any' }) {
   return <label className="min-w-0 text-xs text-muted-foreground">{label}
-    <input className={input} type={type} step={type === 'number' ? step : undefined} min={min} maxLength={type === 'text' ? 100 : undefined} value={value ?? ''} onChange={event => onChange(event.target.value)} />
+    <input className={input} type={type} step={type === 'number' ? step : undefined} maxLength={type === 'text' ? 100 : undefined} value={value ?? ''} onChange={event => onChange(event.target.value)} />
   </label>;
 }
 
@@ -70,12 +70,13 @@ const balanceRows = plan => plan.rows.filter(x => x.balance).map(x => [x.year, x
 const budgetRows = rows => rows.map(x => [x.month, x.revenue, x.revenueBudget, x.revenueDiff, x.costs, x.costBudget, x.costDiff, x.ebitda, x.budgetEbitda]);
 const currencyRows = (rows, first = 1) => rows.map(row => row.map((cell, idx) => idx >= first ? euro(cell) : cell));
 
-function CashView({ report, cash, draft, change }) {
+function CashView({ report, cash, draft, change, addCashAction }) {
   const [visible, setVisible] = useState(20);
+  const [allInvoices, showAllInvoices] = useState(false);
   const [form, setForm] = useState({ date: '', direction: 'payable', amount: '', label: '' });
   if (!cash) return <p className="mr-empty">Actualiza la lectura de tesorería para obtener la fecha de previsión.</p>;
   const unscheduled = new Set(cash.unscheduled.map(x => x.key));
-  const review = (report.workingCapital?.rows || []).filter(x => unscheduled.has(`${x.direction}:${x.id}`) || draft.overrides[`${x.direction}:${x.id}`]);
+  const review = (report.workingCapital?.rows || []).filter(x => allInvoices || unscheduled.has(`${x.direction}:${x.id}`) || draft.overrides[`${x.direction}:${x.id}`]);
   const assign = (id, value) => {
     const overrides = { ...draft.overrides };
     if (value) overrides[id] = value;
@@ -94,6 +95,7 @@ function CashView({ report, cash, draft, change }) {
       <div className={formGrid}><Field label="Saldo inicial alternativo (€)" value={draft.opening} onChange={v => change('opening', v)} /><Field label="Reserva mínima de caja (€)" value={draft.minimum} onChange={v => change('minimum', v)} /></div>
       <p className="mr-small-note">El saldo inicial corresponde al cierre del {date(cash.asOf)}. La previsión usa los vencimientos posteriores y los movimientos que añadas aquí. Registra nóminas, impuestos, cuotas, inversiones y aportaciones que falten sin repetir facturas.</p>
       {cash.opening === null && <p className="mr-warning">Falta saldo bancario verificado. Puedes introducir un saldo inicial para simular la caja.</p>}
+      {cash.financingGap > 0 && <div className="my-3 flex flex-wrap items-center gap-2"><p className="text-sm">Revisa las partidas previstas antes del {date(cash.firstShortfall)}. Faltan {euro(cash.financingGap)} para mantener la reserva mínima.</p><Button size="sm" variant="outline" onClick={addCashAction}>Añadir al plan de acciones</Button></div>}
       {cash.opening !== null && <div className="my-4 h-56 min-w-0" aria-label="Evolución prevista del saldo de caja">
         <ResponsiveContainer width="100%" height="100%"><LineChart data={cash.rows}><CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="week" tickFormatter={week => `S${week}`} /><YAxis width={72} tickFormatter={n => fmt.format(n)} /><Tooltip labelFormatter={week => `Semana ${week}`} formatter={n => euro(n)} /><ReferenceLine y={numberOrNull(draft.minimum) ?? 0} stroke="#64748b" strokeDasharray="4 4" /><Line dataKey="balance" name="Caja prevista" stroke="#b71f35" strokeWidth={2} dot={false} /></LineChart></ResponsiveContainer>
       </div>}
@@ -101,11 +103,12 @@ function CashView({ report, cash, draft, change }) {
       <p className="mr-small-note">Fuera de las 13 semanas · {cash.beyondHorizon} vencimientos o movimientos. Partidas añadidas con fecha o importe incompletos · {cash.invalidEvents}.</p>
     </Card>
     <div className="mr-grid">
-      <Card title="Vencidos, vencimientos de hoy y partidas sin fecha">
+      <Card title="Calendario de cobros y pagos">
         <p className="mr-small-note">Pendiente de planificar · {euro(cash.unplannedReceivable)} por cobrar y {euro(cash.unplannedPayable)} por pagar. Informa una fecha futura para incluir cada partida.</p>
-        <Table headers={['Documento', 'Importe', 'Nueva fecha']} rows={review.slice(0, visible).map(x => {
+        <label className="my-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={allInvoices} onChange={e => { showAllInvoices(e.target.checked); setVisible(20); }} />Ver también vencimientos planificados</label>
+        <Table headers={['Documento', 'Importe', 'Vencimiento', 'Fecha prevista']} rows={review.slice(0, visible).map(x => {
           const key = `${x.direction}:${x.id}`;
-          return [`${x.direction === 'receivable' ? 'Cobro' : 'Pago'} · ${x.number || x.party || 'Factura'}`, euro(x.pending), <Field label={`Fecha prevista ${x.number || x.party || x.id}`} type="date" value={draft.overrides[key]} onChange={v => assign(key, v)} />];
+          return [`${x.direction === 'receivable' ? 'Cobro' : 'Pago'} · ${x.number || x.party || 'Factura'}`, euro(x.pending), date(x.due), <Field label={`Fecha prevista ${x.number || x.party || x.id}`} type="date" value={draft.overrides[key]} onChange={v => assign(key, v)} />];
         })} />
         {review.length > visible && <Button variant="outline" size="sm" onClick={() => setVisible(visible + 20)}>Ver más partidas</Button>}
       </Card>
@@ -250,17 +253,20 @@ export default function CfoWorkspace({ report, sourceReady = true }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const scope = useRef('');
+  const exportState = useRef(null);
   scope.current = `${report.companyId}:${report.generatedAt}:${report.segment}`;
+  const currentExport = useMemo(() => ({ scope: scope.current, draft, audience, sourceReady }), [report.companyId, report.generatedAt, report.segment, draft, audience, sourceReady]);
+  exportState.current = currentExport;
   useEffect(() => () => { scope.current = ''; }, []);
   useEffect(() => { if (download?.url) return () => URL.revokeObjectURL(download.url); }, [download?.url]);
-  useEffect(() => { setDownload(null); }, [report.generatedAt, draft, audience]);
+  useEffect(() => { setDownload(null); }, [currentExport]);
   const change = (key, value) => setDraft(current => ({ ...current, [key]: value }));
   const set = (group, key, value) => setDraft(current => ({ ...current, [group]: { ...current[group], [key]: value } }));
   const budgets = useMemo(() => Object.fromEntries(Object.entries(draft.budgets).filter(([k]) => k.startsWith(`${report.segment}|`)).map(([k, v]) => [k.split('|').at(-1), v])), [draft.budgets, report.segment]);
   const budget = useMemo(() => budgetComparison(report, budgets), [report, budgets]);
   const baseline = useMemo(() => planningBaseline(report), [report]);
   const cash = useMemo(() => cashForecast({ asOf: report.workingCapital?.asOf, opening: draft.opening !== '' ? draft.opening : report.bank?.known && report.bank.asOf === report.workingCapital?.asOf ? report.bank.cash : null,
-    minimum: draft.minimum, invoices: report.workingCapital?.rows, events: draft.events, overrides: draft.overrides }), [draft.events, draft.minimum, draft.opening, draft.overrides, report.bank, report.workingCapital]);
+    minimum: numberOrNull(draft.minimum), invoices: report.workingCapital?.rows, events: draft.events, overrides: draft.overrides }), [draft.events, draft.minimum, draft.opening, draft.overrides, report.bank, report.workingCapital]);
   const projections = useMemo(() => Object.fromEntries(plans.map(([key]) => [key, financialPlan(draft.plan, key)])), [draft.plan]);
   const loans = useMemo(() => ({ a: loanSchedule(draft.a), b: loanSchedule(draft.b) }), [draft.a, draft.b]);
   const capacity = debtCapacity(draft.capacity);
@@ -274,6 +280,13 @@ export default function CfoWorkspace({ report, sourceReady = true }) {
   const projectFlows = [1, 2, 3, 4, 5].map(i => draft.project[`year${i}`]);
   const lastFlow = projectFlows.findLastIndex(x => x !== '');
   const project = projectReturn({ ...draft.project, flows: projectFlows.slice(0, lastFlow + 1) });
+  function addCashAction() {
+    const title = `Revisar necesidad de caja de ${euro(cash.financingGap)} y confirmar cobros, pagos o financiación`;
+    setDraft(current => current.actions.some(x => x.title === title && x.dueDate === cash.firstShortfall) ? current : {
+      ...current, actions: [...current.actions, { id: crypto.randomUUID(), title, owner: '', dueDate: cash.firstShortfall || '', status: 'pending' }],
+    });
+    setView('manage');
+  }
 
   async function exportFile(kind) {
     if (!sourceReady && kind !== 'json') return;
@@ -288,7 +301,7 @@ export default function CfoWorkspace({ report, sourceReady = true }) {
           ...plans.map(([key, label]) => [`Escenario ${label}`, planHeaders, planRows(projections[key])]),
           ...plans.map(([key, label]) => [`Balance ${label}`, balanceHeaders, balanceRows(projections[key])]), ['Oferta A', loanHeaders, loanRows(loans.a)], ['Oferta B', loanHeaders, loanRows(loans.b)] ],
       });
-      if (scope.current !== before) { URL.revokeObjectURL(file.url); return; }
+      if (scope.current !== before || exportState.current !== currentExport) { URL.revokeObjectURL(file.url); return; }
       setDownload(file);
     } catch { if (scope.current === before) setError('No se pudo preparar la descarga. Vuelve a intentarlo.'); }
     finally { setBusy(false); }
@@ -311,7 +324,7 @@ export default function CfoWorkspace({ report, sourceReady = true }) {
     <div className="mr-section-head"><div><h3>Dirección financiera</h3><p>Diagnóstico, planificación y seguimiento para {report.companyName}.</p></div></div>
     <nav className="mr-tabs" aria-label="Áreas de dirección financiera">{subviews.map(([key, label]) => <button key={key} type="button" className={view === key ? 'active' : ''} aria-current={view === key ? 'page' : undefined} onClick={() => setView(key)}>{label}</button>)}</nav>
     <div hidden={view !== 'manage'}><CfoManagement report={report} actions={draft.actions} onActionsChange={value => change('actions', value)} /></div>
-    {view === 'cash' && <CashView report={report} cash={cash} draft={draft} change={change} />}
+    {view === 'cash' && <CashView report={report} cash={cash} draft={draft} change={change} addCashAction={addCashAction} />}
     {view === 'budget' && <BudgetView report={report} budget={budget} baseline={baseline} draft={{ ...draft, budgets }} change={(key, value) => key === 'budgets' ? change(key, { ...draft.budgets, ...Object.fromEntries(Object.entries(value).map(([month, row]) => [`${report.segment}|${month}`, row])) }) : change(key, value)} />}
     {view === 'plan' && <PlanView report={report} draft={draft} set={set} change={change} projections={projections} baseline={baseline} scenario={scenario} setScenario={setScenario} />}
     {view === 'debt' && <FinanceView draft={draft} set={set} loans={loans} capacity={capacity} />}

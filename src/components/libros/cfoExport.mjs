@@ -95,7 +95,7 @@ async function managementPdf(report, data, sheets) {
   const finance = sheets.find(([name]) => name === 'Capacidad de financiación')[1];
   const valuation = sheets.find(([name]) => name === 'Valoración e inversión')[1];
   const financeSummary = finance.slice(1, 12).map(([key, value]) => [key, typeof value === 'number' && ['Margen anual de cuota', 'Capital estimado', 'Neto recibido A', 'Coste A', 'Neto recibido B', 'Coste B'].includes(key) ? format(value) : value]);
-  const valuationSummary = valuation.slice(1, 24).map(([key, value]) => [key, typeof value === 'number' ? format(value) : value]);
+  const valuationSummary = valuation.slice(1, 24).map(([key, value]) => [key, typeof value === 'number' && !key.includes('%') ? format(value) : value]);
   const contents = {
     management: ['Cuenta de resultados y balance', 'Caja y escenarios', 'Plan de acciones'],
     bank: ['Cuenta de resultados y balance', 'Caja y escenarios', 'Capacidad de financiación'],
@@ -105,7 +105,7 @@ async function managementPdf(report, data, sheets) {
   const kind = { Dirección: 'management', Banco: 'bank', Inversores: 'investor', Licitación: 'tender' }[data.audience] || 'management';
   const sections = contents[kind];
   page(sections[0], true);
-  for (const [index, [key, value]] of accounting.entries()) pair(key, index >= 5 && index <= 16 && ![7, 14].includes(index) ? format(value) : value, sections[0]);
+  for (const [index, [key, value]] of accounting.entries()) pair(key, [5, 6, 8, 9, 10, 11, 12, 14, 15].includes(index) ? format(value) : value, sections[0]);
   if (data.draft.notes) pair('Contexto y decisiones', data.draft.notes, sections[0]);
   if (kind === 'tender') pair('Criterios del expediente', 'Contrastar importes, solvencia y documentos exigidos en el pliego de la licitación.', sections[0]);
   page(sections[1]);
