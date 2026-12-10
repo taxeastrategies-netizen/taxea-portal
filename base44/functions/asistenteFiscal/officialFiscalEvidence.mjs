@@ -5,7 +5,14 @@ const TIMEOUT_MS = 4000;
 const XML_TIMEOUT_MS = 2000;
 const MAX_PASSAGE_LENGTH = 300;
 const MAX_PASSAGES = 2;
-const MAX_ARTICLE_LENGTH = 12_000;
+const MAX_SECTION_LENGTH = 12_000;
+const BOE_SECTION = /^(?:a[1-9]\d{0,3}|(?:da|dt|df)-[1-9]\d{0,3})$/;
+const BOE_SECTION_BOUNDARY = /^(?:a[1-9]\d{0,3}(?:bis|ter|quater|quinquies|sexies)?|(?:da|dt|df)(?:-[1-9]\d{0,3})?)$/i;
+const BOE_PROVISION_LABELS = {
+  da: 'disposición adicional',
+  dt: 'disposición transitoria',
+  df: 'disposición final',
+};
 
 const NORMATIVA = 'normativa';
 const AYUDA = 'ayuda_oficial';
@@ -154,15 +161,22 @@ function getAttribute(attrs, key) {
   return '';
 }
 
-function articleNumber(source, parsed) {
+function boeSectionId(source, parsed) {
   const url = new URL(parsed.url);
   if (!['www.boe.es', 'boe.es'].includes(url.hostname) || url.pathname !== '/buscar/act.php') return '';
+  const anchor = new URL(source.url).hash.slice(1);
+  if (BOE_SECTION.test(anchor)) return anchor;
+  if (/^(?:a\d|(?:da|dt|df)-)/i.test(anchor)) return null;
   const explicit = typeof source.section === 'number' || typeof source.section === 'string' ? String(source.section) : '';
-  const anchor = new URL(source.url).hash.match(/^#a([1-9]\d{0,3})$/)?.[1];
-  return /^[1-9]\d{0,3}$/.test(explicit) ? explicit : anchor || '';
+  return /^[1-9]\d{0,3}$/.test(explicit) ? `a${explicit}` : '';
 }
 
-function boeArticle(html, article) {
+function boeSectionLabel(sectionId) {
+  if (sectionId.startsWith('a')) return `art. ${sectionId.slice(1)}`;
+  return BOE_PROVISION_LABELS[sectionId.slice(0, 2)];
+}
+
+function boeSection(html, sectionId) {
   let start;
   for (const tag of html.matchAll(htmlTag)) {
     const [, closing, name, attrs] = tag;
@@ -170,18 +184,18 @@ function boeArticle(html, article) {
     const id = /(?:^|\s)id\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attrs);
     const value = id?.[1] ?? id?.[2] ?? id?.[3];
     if (start === undefined) {
-      if (value === `a${article}` && !isHidden(attrs)) start = tag.index + tag[0].length;
+      if (value === sectionId && !isHidden(attrs)) start = tag.index + tag[0].length;
       continue;
     }
-    if (tag.index - start >= MAX_ARTICLE_LENGTH) break;
-    if (/^a[1-9]\d{0,3}(?:bis|ter|quater|quinquies|sexies)?$/i.test(value || '')) {
+    if (tag.index - start >= MAX_SECTION_LENGTH) break;
+    if (BOE_SECTION_BOUNDARY.test(value || '')) {
       return html.slice(start, tag.index);
     }
     if (name.toLowerCase() === 'div' && /(?:^|\s)class\s*=\s*(?:"[^"]*\bbloque\b[^"]*"|'[^']*\bbloque\b[^']*'|bloque\b)/i.test(attrs)) {
       return html.slice(start, tag.index);
     }
   }
-  return start === undefined ? '' : html.slice(start, start + MAX_ARTICLE_LENGTH);
+  return start === undefined ? '' : html.slice(start, start + MAX_SECTION_LENGTH);
 }
 
 function visibleText(html) {
@@ -254,14 +268,14 @@ async function boundedBody(response, format, limit, diagnostic) {
 }
 
 function boeXmlUrl(candidate) {
-  if (!candidate.article || new URL(candidate.url).searchParams.has('p')) return '';
-  return `https://www.boe.es/datosabiertos/api/legislacion-consolidada/id/${candidate.reference}/texto/bloque/a${candidate.article}`;
+  if (!candidate.sectionId || new URL(candidate.url).searchParams.has('p')) return '';
+  return `https://www.boe.es/datosabiertos/api/legislacion-consolidada/id/${candidate.reference}/texto/bloque/${candidate.sectionId}`;
 }
 
-function boeXmlArticle(xml, article, diagnostic) {
+function boeXmlSection(xml, sectionId, diagnostic) {
   const content = xml.replace(/<!--[\s\S]*?-->/g, '');
   const response = /^\s*(?:<\?xml\s[^<>]*\?>\s*)?<response\b[^<>]*>\s*<status>\s*<code>\s*200\s*<\/code>[\s\S]*?<\/status>\s*<data>\s*<bloque\b([^<>]*)>([\s\S]*?)<\/bloque>\s*<\/data>\s*<\/response>\s*$/i.exec(content);
-  if (!response || /<!\s*(?:DOCTYPE|ENTITY)\b/i.test(content) || getAttribute(response[1], 'id') !== `a${article}`
+  if (!response || /<!\s*(?:DOCTYPE|ENTITY)\b/i.test(content) || getAttribute(response[1], 'id') !== sectionId
     || getAttribute(response[1], 'tipo') !== 'precepto' || /<bloque\b/i.test(response[2])) {
     diagnostic('invalid_xml_article');
     return null;
@@ -412,16 +426,16 @@ async function verifyCandidate(candidate, fetchImpl, questionTerms, diagnostic) 
   const deadline = Date.now() + TIMEOUT_MS;
   const xmlUrl = boeXmlUrl(candidate);
   const xml = xmlUrl ? await fetchEvidence(xmlUrl, 'xml', fetchImpl, XML_TIMEOUT_MS, diagnostic) : '';
-  let scoped = xml ? boeXmlArticle(xml, candidate.article, diagnostic) : null;
+  let scoped = xml ? boeXmlSection(xml, candidate.sectionId, diagnostic) : null;
   if (scoped === null) {
     const html = await fetchEvidence(candidate.url, 'html', fetchImpl, deadline - Date.now(), diagnostic);
-    scoped = candidate.article ? boeArticle(html, candidate.article) : html;
+    scoped = candidate.sectionId ? boeSection(html, candidate.sectionId) : html;
   }
 
   const visible = visibleText(scoped);
   const text = cleanText(visible);
   const exact = candidate.extracto && literalExcerpt(text, candidate.extracto);
-  const extracto = exact || questionPassages(visible, questionTerms, candidate.extracto, Boolean(candidate.article));
+  const extracto = exact || questionPassages(visible, questionTerms, candidate.extracto, Boolean(candidate.sectionId));
   if (!extracto) {
     diagnostic('excerpt_missing');
     return null;
@@ -430,8 +444,8 @@ async function verifyCandidate(candidate, fetchImpl, questionTerms, diagnostic) 
   const reference = candidate.reference || (candidate.referencia && literalExcerpt(text, candidate.referencia));
   const name = authority[new URL(candidate.url).hostname];
   return {
-    nombre: [name, reference, candidate.article && `art. ${candidate.article}`].filter(Boolean).join(' · '),
-    url: candidate.article ? `${candidate.url}#a${candidate.article}` : candidate.url,
+    nombre: [name, reference, candidate.sectionId && boeSectionLabel(candidate.sectionId)].filter(Boolean).join(' · '),
+    url: candidate.sectionId ? `${candidate.url}#${candidate.sectionId}` : candidate.url,
     tipo: candidate.tipo,
     extracto,
   };
@@ -444,14 +458,15 @@ export async function verifyOfficialFiscalSources(sources, { fetchImpl = (...arg
   for (const source of sources.slice(0, MAX_SOURCES)) {
     const parsed = normalizeOfficialFiscalSource(source?.url);
     if (!parsed) continue;
-    const article = articleNumber(source, parsed);
-    const key = article ? `${parsed.url}#a${article}` : parsed.url;
+    const sectionId = boeSectionId(source, parsed);
+    if (sectionId === null) continue;
+    const key = sectionId ? `${parsed.url}#${sectionId}` : parsed.url;
     if (candidates.has(key)) continue;
     const supplied = typeof source.extracto === 'string' && source.extracto.length <= 300 ? cleanText(source.extracto) : '';
     const extracto = supplied.length >= 35 && supplied.length <= 150 && !/[<>\p{Cc}]/u.test(supplied) ? supplied : '';
     if (!extracto && questionTerms.size < 2) continue;
     const referencia = typeof source.referencia === 'string' && source.referencia.length <= 90 ? cleanText(source.referencia) : '';
-    candidates.set(key, { ...parsed, referencia, extracto, article });
+    candidates.set(key, { ...parsed, referencia, extracto, sectionId });
   }
   const diagnostic = (code) => {
     try { onDiagnostic?.(code); } catch { /* Observability cannot interrupt verification. */ }

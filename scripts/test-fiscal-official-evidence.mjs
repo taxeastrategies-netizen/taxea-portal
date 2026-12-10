@@ -225,6 +225,67 @@ test('prefers BOE public XML and takes one effective version without editorial n
   assert.equal(result[0].extracto, current);
 });
 
+test('reads exact additional, transitional and final provisions via official BOE XML', async () => {
+  const sections = [
+    ['da-4', 'disposición adicional'],
+    ['dt-3', 'disposición transitoria'],
+    ['df-2', 'disposición final'],
+  ];
+  const contacted = [];
+  const result = await verifyOfficialFiscalSources(sections.map(([id]) => candidate(boe + '#' + id)), {
+    fetchImpl: async (url, options) => {
+      contacted.push(url);
+      assert.equal(options.headers.Accept, 'application/xml');
+      assert.equal(options.redirect, 'manual');
+      return xmlBlock(url.slice(boeApi.length), version('20240101', '20240101', `<p>${excerpt}</p>`));
+    },
+  });
+  assert.deepEqual(contacted, sections.map(([id]) => boeApi + id));
+  assert.deepEqual(result, sections.map(([id, label]) => ({
+    nombre: 'BOE · BOE-A-1992-28740 · ' + label,
+    tipo: 'normativa',
+    url: boe + '#' + id,
+    extracto: excerpt,
+  })));
+});
+
+test('falls back to the same provision and excludes adjacent provision or article text', async () => {
+  const atDate = boe + '&p=20251231';
+  const own = 'Las instalaciones de autoconsumo renovable del inmueble deben cumplir sus condiciones documentales y temporales.';
+  const cited = [candidate(atDate + '#da-4', own), candidate(atDate + '#dt-3', excerpt), candidate(atDate + '#df-2', excerpt)];
+  const requested = [];
+  const result = await verifyOfficialFiscalSources(cited, {
+    fetchImpl: async url => {
+      requested.push(url);
+      assert.equal(url, atDate);
+      return html(`<div id="a10"><p>${excerpt}</p></div>
+        <div id="da-4"><p>${own}</p></div>
+        <div id="dt-3"><p>Disposición transitoria con contenido diferente.</p></div>
+        <div id="df-1"><p>${excerpt}</p></div>`);
+    },
+  });
+  assert.deepEqual(requested, [atDate, atDate, atDate]);
+  assert.deepEqual(result.map(row => row.url), [atDate + '#da-4']);
+  assert.equal(result[0].extracto, own);
+});
+
+test('rejects malformed or nonexistent BOE provision anchors without using the unscoped document', async () => {
+  const contacted = [];
+  const result = await verifyOfficialFiscalSources(
+    ['da-0', 'dt-3%2F..', 'df-01', 'da-8'].map(id => candidate(boe + '#' + id)),
+    {
+      fetchImpl: async url => {
+        contacted.push(url);
+        return url.startsWith(boeApi)
+          ? xmlBlock('da-9', version('20240101', '20240101', `<p>${excerpt}</p>`))
+          : html(`<div class="bloque" id="da-9"><p>${excerpt}</p></div>`);
+      },
+    },
+  );
+  assert.deepEqual(contacted, [boeApi + 'da-8', boe]);
+  assert.deepEqual(result, []);
+});
+
 test('invalid XML can only fall back to the same scoped BOE HTML article', async () => {
   const diagnostics = [];
   const urls = [];

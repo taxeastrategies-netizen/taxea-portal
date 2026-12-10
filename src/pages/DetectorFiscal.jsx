@@ -54,8 +54,8 @@ function lawReference(item) {
     const id = url.searchParams.get('id');
     if (!/^BOE-A-\d{4}-\d{1,8}$/.test(id || '')) continue;
     const article = url.hash.match(/^#a(\d{1,3})$/)?.[1];
-    const provision = url.hash.match(/^#da-(\d{1,3})$/)?.[1];
-    const section = article ? ', artículo ' + article : provision ? ', disposición adicional ' + provision : '';
+    const provision = url.hash.match(/^#((?:da|dt|df)-\d{1,3})$/)?.[1];
+    const section = article ? ', artículo ' + article : provision ? ', bloque oficial ' + provision : '';
     return ' Comprueba la referencia oficial ' + id + section + ' y la redacción aplicable a ese ejercicio.';
   }
   return '';

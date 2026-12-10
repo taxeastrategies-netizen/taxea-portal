@@ -64,14 +64,16 @@ const untrusted = value => JSON.stringify(value).replaceAll('<', '\\u003c');
 
 export function supplementalStatutes(question) {
   const article = question.match(/\bart[ií]culo\s+([1-9]\d{0,2})\b/i)?.[1];
-  const found = new Map((question.match(/\bBOE-A-\d{4}-\d{1,8}\b/gi) || []).map(id => [id.toUpperCase(), article]));
+  const officialBlock = question.match(/\bbloque oficial\s+((?:da|dt|df)-[1-9]\d{0,2})\b/i)?.[1]?.toLowerCase();
+  const explicitSection = officialBlock || (article ? 'a' + article : null);
+  const found = new Map((question.match(/\bBOE-A-\d{4}-\d{1,8}\b/gi) || []).map(id => [id.toUpperCase(), explicitSection]));
   const territory = /\bterritori(?:o|al)\b|[áa]mbito\s+(?:territorial|espacial)/i.test(question);
   const nature = /naturaleza/i.test(question);
-  if (/\biva\b|\b37\/1992\b/i.test(question)) found.set('BOE-A-1992-28740', article || (territory ? '3' : nature ? '1' : null));
-  if (/\bigic\b|\b20\/1991\b/i.test(question)) found.set('BOE-A-1991-14463', article || (territory ? '3' : nature ? '2' : null));
-  if (/\birpf\b|\b35\/2006\b/i.test(question)) found.set('BOE-A-2006-20764', article || null);
+  if (/\biva\b|\b37\/1992\b/i.test(question)) found.set('BOE-A-1992-28740', explicitSection || (territory ? 'a3' : nature ? 'a1' : null));
+  if (/\bigic\b|\b20\/1991\b/i.test(question)) found.set('BOE-A-1991-14463', explicitSection || (territory ? 'a3' : nature ? 'a2' : null));
+  if (/\birpf\b|\b35\/2006\b/i.test(question)) found.set('BOE-A-2006-20764', explicitSection);
   return [...found].slice(0, 3).map(([id, section]) => ({
-    url: 'https://www.boe.es/buscar/act.php?id=' + id + (section ? '#a' + section : ''),
+    url: 'https://www.boe.es/buscar/act.php?id=' + id + (section ? '#' + section : ''),
   }));
 }
 
