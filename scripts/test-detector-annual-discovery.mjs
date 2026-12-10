@@ -122,4 +122,3 @@ if (process.argv.includes('--live')) {
     entry.publication !== 'unavailable'), JSON.stringify(checkPublic));
   console.log(JSON.stringify(checkPublic, null, 2));
 }
-
