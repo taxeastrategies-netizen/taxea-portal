@@ -10,7 +10,11 @@ const records = new Map(), events = new Map();
 const calls = [];
 const source = {
   url: 'https://www.boe.es/buscar/act.php?id=BOE-A-1992-28740',
-  extracto: 'Este texto sintético solo verifica el circuito de comprobación de una fuente.',
+  extracto: 'El IVA y la regla de prorrata aparecen en este ejemplo sintético para comprobar el circuito de fuentes.',
+};
+const riskGuide = {
+  url: 'https://www3.gobiernodecanarias.org/tributos/atc/w/faq-requerimientos-igic',
+  extracto: 'Si recibe un requerimiento del IGIC, compruebe el motivo y el plazo antes de contestar.',
 };
 const regionalGuide = {
   url: 'https://sede.agenciatributaria.gob.es/Sede/ayuda/manuales-videos-folletos/manuales-practicos/irpf-2025-deducciones-autonomicas/comunidad-autonoma-canarias/alquiler-vivienda-habitual.html',
@@ -61,7 +65,7 @@ const qaBase44 = {
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, opts) => {
   assert.equal(opts.redirect, 'manual');
-  const document = [source, regionalGuide].find(candidate => candidate.url === url);
+  const document = [source, riskGuide, regionalGuide].find(candidate => candidate.url === url);
   if (!document) return new Response(null, { status: 404 });
   if (document === source) officialFetchCount++;
   return new Response(`<html><body><main>${document.extracto}</main></body></html>`, { headers: { 'Content-Type': 'text/html' } });
@@ -120,7 +124,7 @@ try {
     ['gemini_3_8_flash', true], ['gpt_6_luna', false],
   ]);
   assert.ok(calls.every(call => !/X1234567L|texto previo|qa-company|alex@example/.test(call.prompt)));
-  assert.equal(officialFetchCount, 1);
+  assert.equal(officialFetchCount, 2);
   const id = valid.data.consulta_id;
   assert.equal(records.get(id).solicitante_id, userA.id);
   assert.equal(records.get(id).estado, 'respondida');
@@ -139,6 +143,7 @@ try {
   assert.equal(records.get(id).estado, 'derivada_asesor');
   assert.equal(reviewWrites, 1);
 
+  found = [riskGuide];
   const risk = await run({ pregunta: '¿Cómo debo contestar un requerimiento del IGIC?' });
   assert.equal(risk.data.impuesto_detectado, 'igic');
   assert.equal(risk.data.nivel_riesgo, 'rojo');
