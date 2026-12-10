@@ -5,7 +5,7 @@ import { trustedKnowledge } from './knowledgePolicy.mjs';
 import { verifyOfficialFiscalSources } from './officialFiscalEvidence.mjs';
 import {
   answerSchema, buildAnswerPrompt, buildSearchPrompt, detectTax, finalAnswer,
-  needsAdvisor, readProviderJson, REVIEW_MODEL, safeQuestion, sourceSchema, WEB_MODEL,
+  needsAdvisor, readProviderJson, REVIEW_MODEL, safeQuestion, sourceSchema, supplementalStatutes, WEB_MODEL,
 } from './answerPolicy.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -99,9 +99,11 @@ async function callModel(base44, actor, companyId, prompt, schema, model, dateTi
       completedAt: new Date().toISOString(),
     }).catch(() => null);
     return readProviderJson(value);
-  } catch {
+  } catch (error) {
     await events.update(usage.id, {
-      status: 'error', errorCode: 'provider_or_internal_error', completedAt: new Date().toISOString(),
+      status: 'error',
+      errorCode: error instanceof Error && error.message === 'PROVIDER_TIMEOUT' ? 'provider_timeout' : 'provider_or_internal_error',
+      completedAt: new Date().toISOString(),
     }).catch(() => null);
     return null;
   } finally {
@@ -112,7 +114,12 @@ async function callModel(base44, actor, companyId, prompt, schema, model, dateTi
 async function webAnswer(base44, actor, companyId, question, prior, dateTime, needsReview) {
   const date = dateTime.slice(0, 10);
   const evidence = await callModel(base44, actor, companyId, buildSearchPrompt(question, prior, date), sourceSchema, WEB_MODEL, dateTime);
-  const sources = await verifyOfficialFiscalSources(evidence?.fuentes_usadas);
+  const candidates = Array.isArray(evidence?.fuentes_usadas) ? evidence.fuentes_usadas.slice(0, 5) : [];
+  const statutes = supplementalStatutes([question, ...prior].join(' '));
+  const sources = await verifyOfficialFiscalSources(
+    [...candidates.slice(0, 5 - statutes.length), ...statutes, ...candidates.slice(5 - statutes.length)],
+    { question: [question, ...prior].join(' ') },
+  );
   const fallback = {
     respuesta: sourcesMissing,
     nivel_riesgo: needsReview ? 'rojo' : 'amarillo',
@@ -122,7 +129,12 @@ async function webAnswer(base44, actor, companyId, question, prior, dateTime, ne
     estado_evidencia: 'insuficiente',
     fuentes_usadas: [],
   };
-  if (!sources.length) return fallback;
+  if (!sources.length) {
+    console.info('taxea_fiscal_evidence_missing', {
+      searchCandidates: candidates.length, knownCandidates: statutes.length,
+    });
+    return fallback;
+  }
   const draft = await callModel(
     base44, actor, companyId, buildAnswerPrompt(question, prior, date, sources, needsReview),
     answerSchema, REVIEW_MODEL, new Date().toISOString(),
@@ -131,7 +143,10 @@ async function webAnswer(base44, actor, companyId, question, prior, dateTime, ne
     throw error;
   });
   const reply = finalAnswer(draft);
-  if (!reply) return fallback;
+  if (!reply) {
+    console.info('taxea_fiscal_answer_unconfirmed', { verifiedSources: sources.length });
+    return fallback;
+  }
   const review = needsReview || draft.derivar_asesor !== false;
   return {
     ...fallback,

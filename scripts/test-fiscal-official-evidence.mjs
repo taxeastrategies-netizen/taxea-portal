@@ -111,7 +111,7 @@ test('limits and deduplicates candidate URLs, checking admitted documents concur
   const urls = [];
   const queue = [];
   const pending = verifyOfficialFiscalSources(
-    [candidate(boe), candidate(boe + '#a20'), candidate(aeat), candidate(atc), candidate(dgt), candidate(eurLex)],
+    [candidate(boe), candidate(boe + '#indice'), candidate(aeat), candidate(atc), candidate(dgt), candidate(eurLex)],
     {
       fetchImpl: url => {
         urls.push(url);
@@ -122,6 +122,85 @@ test('limits and deduplicates candidate URLs, checking admitted documents concur
   assert.deepEqual(urls, [boe, aeat, atc, dgt]);
   queue.forEach(resolve => resolve(html(`<article>${excerpt}</article>`)));
   assert.equal((await pending).length, 4);
+});
+
+test('recovers relevant verbatim text after an incorrect candidate excerpt', async () => {
+  const official = 'El Impuesto sobre el Valor Añadido es un tributo de naturaleza indirecta que recae sobre el consumo.';
+  const unrelated = 'Este formulario recoge datos de contacto y puede remitirse por vía electrónica a la oficina.';
+  const fabricated = 'El IVA siempre tiene naturaleza directa y puede pagarse a cualquier administración.';
+  const result = await verifyOfficialFiscalSources([candidate(boe, fabricated)], {
+    question: '¿Cuál es la naturaleza del IVA?',
+    fetchImpl: async () => html(`<article><p>${unrelated}</p><p>${official}</p></article>`),
+  });
+  assert.equal(result.length, 1);
+  assert.equal(result[0].extracto, official);
+  assert.ok(!JSON.stringify(result).includes(fabricated));
+});
+
+test('accepts a source URL without a quotation with relevant question terms only', async () => {
+  const relevant = 'El Impuesto General Indirecto Canario grava las entregas realizadas en su ámbito territorial en los términos establecidos por esta ley.';
+  const sources = [{ url: atc }];
+  const fetchImpl = async () => html(`<article><p>${relevant}</p></article>`);
+  const result = await verifyOfficialFiscalSources(sources, { question: '¿Cuál es el ámbito territorial del IGIC frente al IVA?', fetchImpl });
+  assert.equal(result[0].extracto, relevant);
+  assert.deepEqual(await verifyOfficialFiscalSources(sources, { fetchImpl }), []);
+});
+
+test('does not use model hints alone to select irrelevant or hidden text', async () => {
+  const fabricated = 'El ámbito territorial del IVA coincide siempre con el territorio del IGIC.';
+  const unrelated = 'Los usuarios pueden pedir una copia de la documentación por correo electrónico al departamento correspondiente.';
+  const almost = 'El IVA se ingresará por el procedimiento publicado en la sede electrónica durante el periodo indicado.';
+  const result = await verifyOfficialFiscalSources([candidate(boe, fabricated), candidate(aeat, unrelated.replace('correo', 'buzón'))], {
+    question: '¿Cuál es el ámbito territorial del IVA?',
+    fetchImpl: async () => html(`<article><div hidden>${fabricated}</div><p>${unrelated}</p><p>${almost}</p></article>`),
+  });
+  assert.deepEqual(result, []);
+});
+
+test('bounds fallback selection to two short, distinct excerpts', async () => {
+  const longPrefix = 'Se aplicarán las disposiciones reglamentarias que correspondan a cada obligación '.repeat(5);
+  const first = `${longPrefix} dentro del ámbito territorial del IVA en las operaciones gravadas por este impuesto.`;
+  const second = 'El ámbito territorial del IVA se delimita en consideración a la operación sujeta y el lugar de prestación.';
+  const third = 'La normativa del IVA recoge reglas sobre el ámbito de tributación de servicios y entregas de bienes.';
+  const result = await verifyOfficialFiscalSources([{ url: boe }], {
+    question: '¿Cuál es el ámbito territorial del IVA?',
+    fetchImpl: async () => html(`<p>${first}</p><p>${second}</p><p>${third}</p>`),
+  });
+  const passages = result[0].extracto.split('\n\n');
+  assert.equal(passages.length, 2);
+  assert.ok(passages.every(passage => passage.length <= 300));
+  assert.ok(passages.includes(second));
+  assert.ok(passages.some(passage => first.replace(/\s+/g, ' ').includes(passage)));
+});
+
+test('scopes BOE retrieval to the cited article and returns its verified anchor', async () => {
+  const elsewhere = 'El ámbito territorial del IVA incluye las reglas transitorias tratadas por esta disposición anterior.';
+  const relevant = 'El ámbito territorial de aplicación del Impuesto sobre el Valor Añadido se determina conforme a los apartados de este artículo.';
+  const later = 'El ámbito territorial de otros impuestos queda diferenciado del IVA en la disposición siguiente.';
+  const result = await verifyOfficialFiscalSources([candidate(boe + '#a3', elsewhere)], {
+    question: '¿Cuál es el ámbito territorial del IVA?',
+    fetchImpl: async url => {
+      assert.equal(url, boe);
+      return html(`<div class="bloque" id="a2"><p>${elsewhere}</p></div><div class="bloque" id="a3"><h5>Artículo 3. Territorialidad.</h5><p>${relevant}</p></div><div id="a4" class="bloque"><p>${later}</p></div>`);
+    },
+  });
+  assert.deepEqual(result, [{
+    nombre: 'BOE · BOE-A-1992-28740 · art. 3',
+    tipo: 'normativa',
+    url: boe + '#a3',
+    extracto: relevant,
+  }]);
+});
+
+test('requires a real BOE article marker for an explicitly scoped candidate', async () => {
+  const sources = [{ url: boe, section: 3 }];
+  const question = '¿Cuál es el ámbito territorial del IVA?';
+  const paragraph = 'El ámbito territorial del IVA se delimita en consideración a la operación sujeta y el lugar de prestación.';
+  const result = await verifyOfficialFiscalSources(sources, {
+    question,
+    fetchImpl: async () => html(`<div class="bloque" id="a4"><p>${paragraph}</p></div>`),
+  });
+  assert.deepEqual(result, []);
 });
 
 test('aborts an unresponsive source on the four-second deadline', { timeout: 6000 }, async () => {

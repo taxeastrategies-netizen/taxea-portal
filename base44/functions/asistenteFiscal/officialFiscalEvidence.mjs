@@ -1,6 +1,9 @@
 const MAX_SOURCES = 5;
 const MAX_BYTES = 3 * 1024 * 1024;
 const TIMEOUT_MS = 4000;
+const MAX_PASSAGE_LENGTH = 300;
+const MAX_PASSAGES = 2;
+const MAX_ARTICLE_LENGTH = 12_000;
 
 const NORMATIVA = 'normativa';
 const AYUDA = 'ayuda_oficial';
@@ -142,6 +145,36 @@ function isHidden(attrs) {
   return false;
 }
 
+function articleNumber(source, parsed) {
+  const url = new URL(parsed.url);
+  if (!['www.boe.es', 'boe.es'].includes(url.hostname) || url.pathname !== '/buscar/act.php') return '';
+  const explicit = typeof source.section === 'number' || typeof source.section === 'string' ? String(source.section) : '';
+  const anchor = new URL(source.url).hash.match(/^#a([1-9]\d{0,3})$/)?.[1];
+  return /^[1-9]\d{0,3}$/.test(explicit) ? explicit : anchor || '';
+}
+
+function boeArticle(html, article) {
+  let start;
+  for (const tag of html.matchAll(htmlTag)) {
+    const [, closing, name, attrs] = tag;
+    if (closing || !name || !/^(?:a|div|section|article|h[1-6])$/i.test(name)) continue;
+    const id = /(?:^|\s)id\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s>]+))/i.exec(attrs);
+    const value = id?.[1] ?? id?.[2] ?? id?.[3];
+    if (start === undefined) {
+      if (value === `a${article}` && !isHidden(attrs)) start = tag.index + tag[0].length;
+      continue;
+    }
+    if (tag.index - start >= MAX_ARTICLE_LENGTH) break;
+    if (/^a[1-9]\d{0,3}(?:bis|ter|quater|quinquies|sexies)?$/i.test(value || '')) {
+      return html.slice(start, tag.index);
+    }
+    if (name.toLowerCase() === 'div' && /(?:^|\s)class\s*=\s*(?:"[^"]*\bbloque\b[^"]*"|'[^']*\bbloque\b[^']*'|bloque\b)/i.test(attrs)) {
+      return html.slice(start, tag.index);
+    }
+  }
+  return start === undefined ? '' : html.slice(start, start + MAX_ARTICLE_LENGTH);
+}
+
 function visibleText(html) {
   const text = [];
   let end = 0;
@@ -167,11 +200,11 @@ function visibleText(html) {
       }
       text.push(' ');
     } else if (blocks.test(nameLower)) {
-      text.push(' ');
+      text.push('\n');
     }
   }
   if (!ignoredDepth) text.push(html.slice(end));
-  return cleanText(text.join('').replace(/&(#[xX][\da-fA-F]{1,6}|#\d{1,7}|[a-zA-Z]{2,12});/g, decodeEntity));
+  return text.join('').replace(/&(#[xX][\da-fA-F]{1,6}|#\d{1,7}|[a-zA-Z]{2,12});/g, decodeEntity);
 }
 
 async function boundedHtml(response) {
@@ -206,7 +239,73 @@ function literalExcerpt(text, quote) {
   return new RegExp(start + escaped + end, 'iu').exec(text)?.[0];
 }
 
-async function verifyCandidate(candidate, fetchImpl) {
+const stopWords = new Set(
+  ('acerca ademas alguna algunas alguno algunos aqui asi ahora bajo cada caso casos como con cual cuales cuando cuya cuyo deber debe deben debo del desde donde durante dicha dicho dichas dichos ellos ellas entre esa esas eso esta estas este estos existen han hasta hacer indican incluye informacion legal las les los manera mas misma mismo mucho muy nuestra nuestro otra otras otro otros para pero puede pueden porque posible poco podria cualquier quiero que quien quienes relacion respecto sean segun sera seran siendo sobre solo son tal tales tambien tiene tienen toda todas todo todos tanto tras una unas uno unos usted utiliza varios').split(' '),
+);
+
+function wordTokens(text) {
+  const normal = text.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '')
+    .replace(/\bimpuesto sobre el valor anadido\b/g, 'iva')
+    .replace(/\bimpuesto general indirecto canario\b/g, 'igic')
+    .replace(/\bimpuesto sobre la renta de las personas fisicas\b/g, 'irpf');
+  const words = normal.match(/[a-z]+|\d+/g) || [];
+  return words.filter(word => (word.length >= 3 || /^\d{2,}$/.test(word)) && !stopWords.has(word));
+}
+
+function topicToken(word) {
+  if (/^territori(?:o|os|al|ales|alidad)$/.test(word)) return 'territori';
+  if (word.length < 6) return word;
+  return word
+    .replace(/(?:aciones|acion|amientos|amiento|imientos|imiento|ibles|ible|ables|able)$/u, '')
+    .replace(/(?:ar|er|ir|es|s)$/u, '');
+}
+
+function topicTerms(text) {
+  return new Set(wordTokens(text).map(topicToken));
+}
+
+function questionPassages(visible, questionTerms, hint, preferPreface) {
+  if (questionTerms.size < 2) return '';
+  const hintTerms = topicTerms(hint);
+  const ranked = [];
+  const compare = (a, b) => b.relevant - a.relevant || b.hints - a.hints || a.position - b.position;
+  let position = 0;
+  for (const sentence of visible.split(/\n+|(?<=[.!?…])\s+(?=[¿¡«"“A-ZÁÉÍÓÚÜÑ0-9])/u)) {
+    const text = cleanText(sentence);
+    if (text.length < 45 || /[<>\p{Cc}]/u.test(text)) continue;
+    position += 1;
+    const words = text.split(' ');
+    let best;
+    for (let start = 0; start < words.length;) {
+      let end = start;
+      let size = 0;
+      while (end < words.length && size + words[end].length + 1 <= MAX_PASSAGE_LENGTH) {
+        size += words[end].length + 1;
+        end += 1;
+      }
+      if (end - start >= 7) {
+        const passage = words.slice(start, end).join(' ');
+        const terms = topicTerms(passage);
+        const relevant = [...terms].filter(term => questionTerms.has(term)).length;
+        if (relevant >= 2) {
+          const hints = [...terms].filter(term => hintTerms.has(term) && !questionTerms.has(term)).length;
+          const item = { passage, relevant, hints, position: preferPreface ? position : 0 };
+          if (!best || compare(item, best) < 0) best = item;
+        }
+      }
+      if (end >= words.length) break;
+      start += Math.max(1, Math.floor((end - start) / 2));
+    }
+    if (best && !ranked.some(item => item.passage === best.passage)) {
+      ranked.push(best);
+      ranked.sort(compare);
+      if (ranked.length > MAX_PASSAGES) ranked.pop();
+    }
+  }
+  return ranked.map(({ passage }) => passage).join('\n\n');
+}
+
+async function verifyCandidate(candidate, fetchImpl, questionTerms) {
   const controller = new AbortController();
   let timer;
   const deadline = new Promise((resolve) => {
@@ -224,14 +323,17 @@ async function verifyCandidate(candidate, fetchImpl) {
       signal: controller.signal,
     });
     if (response.url && normalizeOfficialFiscalSource(response.url)?.url !== candidate.url) return null;
-    const text = visibleText(await boundedHtml(response));
-    const extracto = literalExcerpt(text, candidate.extracto);
+    const html = await boundedHtml(response);
+    const visible = visibleText(candidate.article ? boeArticle(html, candidate.article) : html);
+    const text = cleanText(visible);
+    const exact = candidate.extracto && literalExcerpt(text, candidate.extracto);
+    const extracto = exact || questionPassages(visible, questionTerms, candidate.extracto, Boolean(candidate.article));
     if (!extracto) return null;
     const reference = candidate.reference || (candidate.referencia && literalExcerpt(text, candidate.referencia));
     const name = authority[new URL(candidate.url).hostname];
     return {
-      nombre: reference ? `${name} · ${reference}` : name,
-      url: candidate.url,
+      nombre: [name, reference, candidate.article && `art. ${candidate.article}`].filter(Boolean).join(' · '),
+      url: candidate.article ? `${candidate.url}#a${candidate.article}` : candidate.url,
       tipo: candidate.tipo,
       extracto,
     };
@@ -244,16 +346,21 @@ async function verifyCandidate(candidate, fetchImpl) {
   }
 }
 
-export async function verifyOfficialFiscalSources(sources, { fetchImpl = globalThis.fetch } = {}) {
+export async function verifyOfficialFiscalSources(sources, { fetchImpl = globalThis.fetch, question } = {}) {
   if (!Array.isArray(sources) || typeof fetchImpl !== 'function') return [];
+  const questionTerms = typeof question === 'string' ? topicTerms(question.slice(0, 4000)) : new Set();
   const candidates = new Map();
   for (const source of sources.slice(0, MAX_SOURCES)) {
     const parsed = normalizeOfficialFiscalSource(source?.url);
-    if (!parsed || candidates.has(parsed.url) || typeof source.extracto !== 'string' || source.extracto.length > 300) continue;
-    const extracto = cleanText(source.extracto);
-    if (extracto.length < 35 || extracto.length > 150 || /[<>\p{Cc}]/u.test(extracto)) continue;
+    if (!parsed) continue;
+    const article = articleNumber(source, parsed);
+    const key = article ? `${parsed.url}#a${article}` : parsed.url;
+    if (candidates.has(key)) continue;
+    const supplied = typeof source.extracto === 'string' && source.extracto.length <= 300 ? cleanText(source.extracto) : '';
+    const extracto = supplied.length >= 35 && supplied.length <= 150 && !/[<>\p{Cc}]/u.test(supplied) ? supplied : '';
+    if (!extracto && questionTerms.size < 2) continue;
     const referencia = typeof source.referencia === 'string' && source.referencia.length <= 90 ? cleanText(source.referencia) : '';
-    candidates.set(parsed.url, { ...parsed, referencia, extracto });
+    candidates.set(key, { ...parsed, referencia, extracto, article });
   }
-  return (await Promise.all([...candidates.values()].map((item) => verifyCandidate(item, fetchImpl)))).filter(Boolean);
+  return (await Promise.all([...candidates.values()].map((item) => verifyCandidate(item, fetchImpl, questionTerms)))).filter(Boolean);
 }
