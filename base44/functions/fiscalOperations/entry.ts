@@ -1,6 +1,7 @@
 import {recurringScope,assertRecurringInvoice,RecurringDomainError} from './recurringIssuance.mjs';
 import {PublicDomainError,publicServiceFailure} from './publicServiceError.mjs';
 import {verifiedCompanyAssignment} from './verifiedCompanyAssignment.mjs';
+import {handleClientDossier} from './clientDossier.mjs';
 import { accountingFx, invoiceCurrency, reviewedFxQuotes, taxFx ,fxMoney,fxRatioMoney} from './reccCurrency.mjs';
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.53';
 import { guardIssuedQrInvoiceTaxChange } from './issuedInvoiceQrGuard.ts';
@@ -733,6 +734,9 @@ Deno.serve(async (req) => {
     const companyId = clean(body.companyId || user.data?.company_id || user.company_id);
     if (!companyId) return Response.json({ error: 'companyId es obligatorio.' }, { status: 400 });
     let svc = base44.asServiceRole;
+    if (['client_dossier','client_dossier_note','client_dossier_save_note'].includes(action)) {
+      return await handleClientDossier({ req, svc, user, companyId, action, body, authorize });
+    }
     const company = await svc.entities.Company.get(companyId).catch(() => null);
     if (!company) return Response.json({ error: 'Empresa no encontrada.' }, { status: 404 });
     let recurringSourceScope=null;

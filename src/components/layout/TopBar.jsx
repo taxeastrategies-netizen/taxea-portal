@@ -34,6 +34,7 @@ const BREADCRUMBS = {
   '/finance/investments': ['Finanzas y tesorería', 'Inversiones'],
   '/finance/reporting': ['Finanzas y tesorería', 'Centro de Informes'],
   '/finance/analysis': ['Finanzas y tesorería', 'Análisis Financiero'],
+  '/ficha-societaria': ['Ficha societaria'],
   '/ajustes': ['Ajustes'],
   '/guia-taxea-portal': ['Guía Taxea Portal'],
   '/notificaciones': ['Notificaciones'],

@@ -201,6 +201,7 @@ const DEPARTMENTS = DEPT_GROUPS.flatMap(g => g.depts);
 const UTILS_ITEMS = [
   { to: '/sugerencias', label: 'Mejoras', icon: Lightbulb },
   { to: '/suscripcion', label: 'Suscripción', icon: CreditCard },
+  { to: '/ficha-societaria', label: 'Ficha societaria', icon: FileText },
   { to: '/ajustes', label: 'Ajustes', icon: Settings },
   { to: '/guia-taxea-portal', label: 'Guía Taxea Portal', icon: BookOpen },
 ];
@@ -423,7 +424,7 @@ export default function Sidebar({ isOpen, onClose, isAdmin, isSuperAdmin, userRo
             <div className="space-y-0.5">
               {UTILS_ITEMS.map(({ to, label, icon: Icon }) => {
                 const isActive = location.pathname.startsWith(to);
-                const isFreeUtil = to === '/ajustes' || to === '/suscripcion';
+                const isFreeUtil = to === '/ajustes' || to === '/suscripcion' || to === '/ficha-societaria';
                 const isUtilLocked = !isAdmin && !isSubscriptionActive && !isFreeUtil;
                 return (
                   <Link

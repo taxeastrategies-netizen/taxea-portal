@@ -29,6 +29,7 @@ const LectorGastos = lazy(() => import('./pages/LectorGastos'));
 const LectorIngresos = lazy(() => import('./pages/LectorIngresos'));
 const ObligacionesFiscales = lazy(() => import('./pages/ObligacionesFiscales'));
 const Documentos = lazy(() => import('./pages/Documentos'));
+const FichaSocietaria = lazy(() => import('@/pages/FichaSocietaria'));
 const Ajustes = lazy(() => import('./pages/Ajustes'));
 const GuiaTaxeaPortal = lazy(() => import('./pages/GuiaTaxeaPortal'));
 const AdminPanel = lazy(() => import('./pages/AdminPanel'));
@@ -110,6 +111,7 @@ function AppWithContext({ user }) {
           <Route path="/lector-ingresos" element={<LectorIngresos />} />
           <Route path="/obligaciones" element={<ObligacionesFiscales />} />
           <Route path="/documentos" element={<Documentos />} />
+          <Route path="/ficha-societaria" element={<FichaSocietaria />} />
           <Route path="/ajustes" element={<Ajustes />} />
           <Route path="/guia-taxea-portal" element={<GuiaTaxeaPortal />} />
           <Route path="/admin" element={<AdminOnlyRoute isAdmin={isAdmin}><AdminPanel /></AdminOnlyRoute>} />

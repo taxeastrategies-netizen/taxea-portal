@@ -84,7 +84,7 @@ function AppLayoutInner({ user, company, isAdmin, isSuperAdmin, userRole, loadin
   }, [user?.email, isAdmin]);
 
   // Routes that are always accessible regardless of subscription
-  const FREE_PATHS = ['/', '/ajustes', '/suscripcion', '/notificaciones'];
+  const FREE_PATHS = ['/', '/ajustes', '/suscripcion', '/ficha-societaria', '/notificaciones'];
   const isFreePath = FREE_PATHS.some(p => location.pathname === p) || isAdmin;
   const needsGate = !isFreePath;
 

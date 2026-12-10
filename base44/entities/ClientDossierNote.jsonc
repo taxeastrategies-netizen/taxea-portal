@@ -1,0 +1,15 @@
+{
+  "name": "ClientDossierNote",
+  "type": "object",
+  "properties": {
+    "company_id": { "type": "string" },
+    "text": { "type": "string", "maxLength": 2500 }
+  },
+  "required": ["company_id", "text"],
+  "rls": {
+    "create": { "user_condition": { "role": "admin" } },
+    "read": { "user_condition": { "role": "admin" } },
+    "update": { "user_condition": { "role": "admin" } },
+    "delete": { "user_condition": { "role": "admin" } }
+  }
+}
