@@ -55,7 +55,7 @@ function OfficialLink({ url, children }) {
   );
 }
 
-function ProfileTile({ icon: Icon, label, value, note }) {
+function ProfileTile({ icon: Icon, label, value, note = null }) {
   return (
     <div className="flex min-w-0 items-start gap-3 rounded-xl border border-border bg-card p-4 shadow-card">
       <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
@@ -159,7 +159,7 @@ function OpportunityGuidance({ item, companyId, profile, year }) {
         </Button>
       )}
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {answer && <div role="log" aria-label="Orientación fiscal"><MensajeChat mensaje={answer} /></div>}
+      {answer && <div role="log" aria-label="Orientación fiscal"><MensajeChat mensaje={answer} companyId={companyId} onSolicitarRevision={null} /></div>}
     </div>
   );
 }
