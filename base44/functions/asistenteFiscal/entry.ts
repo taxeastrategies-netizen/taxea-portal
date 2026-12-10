@@ -116,9 +116,15 @@ async function webAnswer(base44, actor, companyId, question, prior, dateTime, ne
   const evidence = await callModel(base44, actor, companyId, buildSearchPrompt(question, prior, date), sourceSchema, WEB_MODEL, dateTime);
   const candidates = Array.isArray(evidence?.fuentes_usadas) ? evidence.fuentes_usadas.slice(0, 5) : [];
   const statutes = supplementalStatutes([question, ...prior].join(' '));
+  const checks = {};
   const sources = await verifyOfficialFiscalSources(
     [...candidates.slice(0, 5 - statutes.length), ...statutes, ...candidates.slice(5 - statutes.length)],
-    { question: [question, ...prior].join(' ') },
+    {
+      question: [question, ...prior].join(' '),
+      onDiagnostic: code => {
+        if (typeof code === 'string' && /^[a-z0-9_]{1,48}$/.test(code)) checks[code] = (checks[code] || 0) + 1;
+      },
+    },
   );
   const fallback = {
     respuesta: sourcesMissing,
@@ -131,7 +137,7 @@ async function webAnswer(base44, actor, companyId, question, prior, dateTime, ne
   };
   if (!sources.length) {
     console.info('taxea_fiscal_evidence_missing', {
-      searchCandidates: candidates.length, knownCandidates: statutes.length,
+      searchCandidates: candidates.length, knownCandidates: statutes.length, checks,
     });
     return fallback;
   }

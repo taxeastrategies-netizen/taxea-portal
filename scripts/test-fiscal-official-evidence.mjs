@@ -6,6 +6,7 @@ import {
 } from '../base44/functions/asistenteFiscal/officialFiscalEvidence.mjs';
 
 const boe = 'https://www.boe.es/buscar/act.php?id=BOE-A-1992-28740';
+const boeApi = 'https://www.boe.es/datosabiertos/api/legislacion-consolidada/id/BOE-A-1992-28740/texto/bloque/';
 const aeat = 'https://sede.agenciatributaria.gob.es/Sede/ayuda/26manual/IVA.html';
 const atc = 'https://www3.gobiernodecanarias.org/tributos/atc/w/modificacion-del-reglamento-de-gestion-de-los-tributos-derivados-del-ref';
 const dgt = 'https://petete.tributos.hacienda.gob.es/consultas/?num_consulta=V0420-23';
@@ -18,6 +19,12 @@ const html = (body, options = {}) => new Response(body, {
   ...options,
   headers: { 'content-type': 'text/html; charset=utf-8', ...options.headers },
 });
+const xmlBlock = (id, versions) => new Response(
+  `<?xml version="1.0" encoding="utf-8"?><response><status><code>200</code><text>ok</text></status><data><bloque id="${id}" tipo="precepto" titulo="Artículo">${versions}</bloque></data></response>`,
+  { headers: { 'content-type': 'application/xml;charset=UTF-8' } },
+);
+const version = (published, effective, text) =>
+  `<version fecha_publicacion="${published}" fecha_vigencia="${effective}">${text}</version>`;
 
 test('allows exact official document paths and normalizes identifiers', () => {
   assert.deepEqual(normalizeOfficialFiscalSource(boe), { url: boe, tipo: 'normativa', reference: 'BOE-A-1992-28740' });
@@ -180,6 +187,7 @@ test('scopes BOE retrieval to the cited article and returns its verified anchor'
   const result = await verifyOfficialFiscalSources([candidate(boe + '#a3', elsewhere)], {
     question: '¿Cuál es el ámbito territorial del IVA?',
     fetchImpl: async url => {
+      if (url === boeApi + 'a3') return html('not available', { status: 404 });
       assert.equal(url, boe);
       return html(`<div class="bloque" id="a2"><p>${elsewhere}</p></div><div class="bloque" id="a3"><h5>Artículo 3. Territorialidad.</h5><p>${relevant}</p></div><div id="a4" class="bloque"><p>${later}</p></div>`);
     },
@@ -190,6 +198,58 @@ test('scopes BOE retrieval to the cited article and returns its verified anchor'
     url: boe + '#a3',
     extracto: relevant,
   }]);
+});
+
+test('prefers BOE public XML and takes one effective version without editorial notes', async () => {
+  const old = 'La naturaleza del IVA anterior figuraba en una redacción histórica sustituida con posterioridad.';
+  const current = 'El Impuesto sobre el Valor Añadido es un tributo de naturaleza indirecta que recae sobre el consumo.';
+  const future = 'La naturaleza del IVA se modificará cuando llegue la fecha de entrada en vigor de esta versión.';
+  const diagnostics = [];
+  const contacted = [];
+  const result = await verifyOfficialFiscalSources([candidate(boe + '#a1', old)], {
+    question: '¿Cuál es la naturaleza del IVA?',
+    onDiagnostic: code => diagnostics.push(code),
+    fetchImpl: async (url, options) => {
+      contacted.push(url);
+      assert.equal(options.headers.Accept, 'application/xml');
+      assert.equal(options.redirect, 'error');
+      return xmlBlock('a1',
+        version('20200101', '20200101', `<p>${old}</p>`)
+        + version('20240101', '20240101', `<p>${current}</p><blockquote><p>${old}</p></blockquote>`)
+        + version('20250101', '20990101', `<p>${future}</p>`));
+    },
+  });
+  assert.deepEqual(contacted, [boeApi + 'a1']);
+  assert.deepEqual(diagnostics, ['http_200', 'excerpt_verified']);
+  assert.equal(result[0].url, boe + '#a1');
+  assert.equal(result[0].extracto, current);
+});
+
+test('invalid XML can only fall back to the same scoped BOE HTML article', async () => {
+  const diagnostics = [];
+  const urls = [];
+  const result = await verifyOfficialFiscalSources([candidate(boe + '#a1')], {
+    onDiagnostic: code => diagnostics.push(code),
+    fetchImpl: async url => {
+      urls.push(url);
+      return url.startsWith(boeApi)
+        ? xmlBlock('a2', version('20240101', '20240101', `<p>${excerpt}</p>`))
+        : html(`<div id="a2"><p>${excerpt}</p></div>`);
+    },
+  });
+  assert.deepEqual(urls, [boeApi + 'a1', boe]);
+  assert.deepEqual(diagnostics, ['http_200', 'invalid_xml_article', 'http_200', 'excerpt_missing']);
+  assert.deepEqual(result, []);
+});
+
+test('transport diagnostics never forward a raw error', async () => {
+  const diagnostics = [];
+  const result = await verifyOfficialFiscalSources([candidate(boe)], {
+    onDiagnostic: code => diagnostics.push(code),
+    fetchImpl: async () => { throw new TypeError('Contains sensitive mock response content'); },
+  });
+  assert.deepEqual(result, []);
+  assert.deepEqual(diagnostics, ['fetch_type_error', 'excerpt_missing']);
 });
 
 test('requires a real BOE article marker for an explicitly scoped candidate', async () => {

@@ -1,6 +1,8 @@
 const MAX_SOURCES = 5;
 const MAX_BYTES = 3 * 1024 * 1024;
+const MAX_XML_BYTES = 384 * 1024;
 const TIMEOUT_MS = 4000;
+const XML_TIMEOUT_MS = 2000;
 const MAX_PASSAGE_LENGTH = 300;
 const MAX_PASSAGES = 2;
 const MAX_ARTICLE_LENGTH = 12_000;
@@ -145,6 +147,13 @@ function isHidden(attrs) {
   return false;
 }
 
+function getAttribute(attrs, key) {
+  for (const [, name, double, single, plain] of attrs.matchAll(attribute)) {
+    if (name === key) return double ?? single ?? plain ?? '';
+  }
+  return '';
+}
+
 function articleNumber(source, parsed) {
   const url = new URL(parsed.url);
   if (!['www.boe.es', 'boe.es'].includes(url.hostname) || url.pathname !== '/buscar/act.php') return '';
@@ -207,11 +216,20 @@ function visibleText(html) {
   return text.join('').replace(/&(#[xX][\da-fA-F]{1,6}|#\d{1,7}|[a-zA-Z]{2,12});/g, decodeEntity);
 }
 
-async function boundedHtml(response) {
-  if (!response.ok || response.redirected || !response.body) return '';
+async function boundedBody(response, format, limit, diagnostic) {
+  if (!response.body) {
+    diagnostic('empty_body');
+    return '';
+  }
   const contentType = response.headers.get('content-type') || '';
-  if (!/^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i.test(contentType)) return '';
-  if (Number(response.headers.get('content-length')) > MAX_BYTES) return '';
+  if (!format.test(contentType)) {
+    diagnostic('invalid_content_type');
+    return '';
+  }
+  if (Number(response.headers.get('content-length')) > limit) {
+    diagnostic('body_too_large');
+    return '';
+  }
   const legacyEncoding = /charset\s*=\s*["']?(?:iso-8859-1|windows-1252)\b/i.test(contentType);
   const decoder = new TextDecoder(legacyEncoding ? 'windows-1252' : 'utf-8');
   const reader = response.body.getReader();
@@ -221,7 +239,10 @@ async function boundedHtml(response) {
   try {
     for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
       bytes += chunk.value.byteLength;
-      if (bytes > MAX_BYTES) return '';
+      if (bytes > limit) {
+        diagnostic('body_too_large');
+        return '';
+      }
       html += decoder.decode(chunk.value, { stream: true });
     }
     complete = true;
@@ -230,6 +251,38 @@ async function boundedHtml(response) {
     if (!complete) void reader.cancel().catch(() => {});
     reader.releaseLock();
   }
+}
+
+function boeXmlUrl(candidate) {
+  if (!candidate.article || new URL(candidate.url).searchParams.has('p')) return '';
+  return `https://www.boe.es/datosabiertos/api/legislacion-consolidada/id/${candidate.reference}/texto/bloque/a${candidate.article}`;
+}
+
+function boeXmlArticle(xml, article, diagnostic) {
+  const content = xml.replace(/<!--[\s\S]*?-->/g, '');
+  const response = /^\s*(?:<\?xml\s[^<>]*\?>\s*)?<response\b[^<>]*>\s*<status>\s*<code>\s*200\s*<\/code>[\s\S]*?<\/status>\s*<data>\s*<bloque\b([^<>]*)>([\s\S]*?)<\/bloque>\s*<\/data>\s*<\/response>\s*$/i.exec(content);
+  if (!response || /<!\s*(?:DOCTYPE|ENTITY)\b/i.test(content) || getAttribute(response[1], 'id') !== `a${article}`
+    || getAttribute(response[1], 'tipo') !== 'precepto' || /<bloque\b/i.test(response[2])) {
+    diagnostic('invalid_xml_article');
+    return null;
+  }
+
+  const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  const expires = getAttribute(response[1], 'fecha_caducidad');
+  let latestPublication = '';
+  let latestHtml = '';
+  if (!/^\d{8}$/.test(expires) || expires > today) {
+    for (const [, attrs, text] of response[2].matchAll(/<version\b([^<>]*)>([\s\S]*?)<\/version>/gi)) {
+      const published = getAttribute(attrs, 'fecha_publicacion');
+      const effective = getAttribute(attrs, 'fecha_vigencia') || published;
+      if (!/^\d{8}$/.test(published) || !/^\d{8}$/.test(effective) || published > today || effective > today || published < latestPublication) continue;
+      latestPublication = published;
+      latestHtml = text;
+    }
+  }
+
+  if (!latestPublication) diagnostic('xml_no_effective_version');
+  return latestHtml.replace(/<blockquote\b[^>]*>[\s\S]*?<\/blockquote\s*>/gi, ' ');
 }
 
 function literalExcerpt(text, quote) {
@@ -305,48 +358,76 @@ function questionPassages(visible, questionTerms, hint, preferPreface) {
   return ranked.map(({ passage }) => passage).join('\n\n');
 }
 
-async function verifyCandidate(candidate, fetchImpl, questionTerms) {
+async function fetchEvidence(url, format, fetchImpl, milliseconds, diagnostic) {
+  if (milliseconds <= 0) return '';
   const controller = new AbortController();
   let timer;
   const deadline = new Promise((resolve) => {
     timer = setTimeout(() => {
-      resolve(null);
+      diagnostic('timeout');
+      resolve('');
       controller.abort();
-    }, TIMEOUT_MS);
+    }, milliseconds);
   });
   const request = async () => {
-    const response = await fetchImpl(candidate.url, {
+    const xml = format === 'xml';
+    const response = await fetchImpl(url, {
       method: 'GET',
       redirect: 'error',
       credentials: 'omit',
-      headers: { Accept: 'text/html, application/xhtml+xml' },
+      headers: { Accept: xml ? 'application/xml' : 'text/html, application/xhtml+xml' },
       signal: controller.signal,
     });
-    if (response.url && normalizeOfficialFiscalSource(response.url)?.url !== candidate.url) return null;
-    const html = await boundedHtml(response);
-    const visible = visibleText(candidate.article ? boeArticle(html, candidate.article) : html);
-    const text = cleanText(visible);
-    const exact = candidate.extracto && literalExcerpt(text, candidate.extracto);
-    const extracto = exact || questionPassages(visible, questionTerms, candidate.extracto, Boolean(candidate.article));
-    if (!extracto) return null;
-    const reference = candidate.reference || (candidate.referencia && literalExcerpt(text, candidate.referencia));
-    const name = authority[new URL(candidate.url).hostname];
-    return {
-      nombre: [name, reference, candidate.article && `art. ${candidate.article}`].filter(Boolean).join(' · '),
-      url: candidate.article ? `${candidate.url}#a${candidate.article}` : candidate.url,
-      tipo: candidate.tipo,
-      extracto,
-    };
+    if (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599) diagnostic(`http_${response.status}`);
+    if (response.redirected || (response.url && (xml ? response.url : normalizeOfficialFiscalSource(response.url)?.url) !== url)) {
+      diagnostic('redirect_or_url_mismatch');
+      return '';
+    }
+    if (!response.ok) return '';
+    const mime = xml ? /^(?:application|text)\/xml(?:;|$)/i : /^(?:text\/html|application\/xhtml\+xml)(?:;|$)/i;
+    return await boundedBody(response, mime, xml ? MAX_XML_BYTES : MAX_BYTES, diagnostic);
   };
   try {
-    return await Promise.race([request().catch(() => null), deadline]);
+    return await Promise.race([request().catch((error) => {
+      if (!controller.signal.aborted) diagnostic(error?.name === 'TypeError' ? 'fetch_type_error' : 'fetch_error');
+      return '';
+    }), deadline]);
   } finally {
     clearTimeout(timer);
     controller.abort();
   }
 }
 
-export async function verifyOfficialFiscalSources(sources, { fetchImpl = globalThis.fetch, question } = {}) {
+async function verifyCandidate(candidate, fetchImpl, questionTerms, diagnostic) {
+  const deadline = Date.now() + TIMEOUT_MS;
+  const xmlUrl = boeXmlUrl(candidate);
+  const xml = xmlUrl ? await fetchEvidence(xmlUrl, 'xml', fetchImpl, XML_TIMEOUT_MS, diagnostic) : '';
+  let scoped = xml ? boeXmlArticle(xml, candidate.article, diagnostic) : null;
+  if (scoped === null) {
+    const html = await fetchEvidence(candidate.url, 'html', fetchImpl, deadline - Date.now(), diagnostic);
+    scoped = candidate.article ? boeArticle(html, candidate.article) : html;
+  }
+
+  const visible = visibleText(scoped);
+  const text = cleanText(visible);
+  const exact = candidate.extracto && literalExcerpt(text, candidate.extracto);
+  const extracto = exact || questionPassages(visible, questionTerms, candidate.extracto, Boolean(candidate.article));
+  if (!extracto) {
+    diagnostic('excerpt_missing');
+    return null;
+  }
+  diagnostic('excerpt_verified');
+  const reference = candidate.reference || (candidate.referencia && literalExcerpt(text, candidate.referencia));
+  const name = authority[new URL(candidate.url).hostname];
+  return {
+    nombre: [name, reference, candidate.article && `art. ${candidate.article}`].filter(Boolean).join(' · '),
+    url: candidate.article ? `${candidate.url}#a${candidate.article}` : candidate.url,
+    tipo: candidate.tipo,
+    extracto,
+  };
+}
+
+export async function verifyOfficialFiscalSources(sources, { fetchImpl = (...args) => globalThis.fetch(...args), question, onDiagnostic } = {}) {
   if (!Array.isArray(sources) || typeof fetchImpl !== 'function') return [];
   const questionTerms = typeof question === 'string' ? topicTerms(question.slice(0, 4000)) : new Set();
   const candidates = new Map();
@@ -362,5 +443,8 @@ export async function verifyOfficialFiscalSources(sources, { fetchImpl = globalT
     const referencia = typeof source.referencia === 'string' && source.referencia.length <= 90 ? cleanText(source.referencia) : '';
     candidates.set(key, { ...parsed, referencia, extracto, article });
   }
-  return (await Promise.all([...candidates.values()].map((item) => verifyCandidate(item, fetchImpl, questionTerms)))).filter(Boolean);
+  const diagnostic = (code) => {
+    try { onDiagnostic?.(code); } catch { /* Observability cannot interrupt verification. */ }
+  };
+  return (await Promise.all([...candidates.values()].map((item) => verifyCandidate(item, fetchImpl, questionTerms, diagnostic)))).filter(Boolean);
 }
