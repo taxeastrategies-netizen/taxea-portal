@@ -5,7 +5,7 @@ import { irpfCatalogue } from '../base44/functions/fiscalOperations/detectorFisc
 import { isCatalogue } from '../base44/functions/fiscalOperations/detectorFiscal/isCatalogue.mjs';
 import { readPublishedAnnualGuide } from '../base44/functions/fiscalOperations/detectorFiscal/liveAnnual.mjs';
 import { handleClientDossier } from '../base44/functions/fiscalOperations/clientDossier.mjs';
-import { supplementalStatutes } from '../base44/functions/asistenteFiscal/answerPolicy.mjs';
+import { exactProvisionEvidence, supplementalStatutes } from '../base44/functions/asistenteFiscal/answerPolicy.mjs';
 
 assert.deepEqual(supplementalStatutes('IRPF, referencia BOE-A-2006-20764, bloque oficial da-4'), [
   { url: 'https://www.boe.es/buscar/act.php?id=BOE-A-2006-20764#da-4' },
@@ -13,6 +13,13 @@ assert.deepEqual(supplementalStatutes('IRPF, referencia BOE-A-2006-20764, bloque
 assert.deepEqual(supplementalStatutes('IRPF, disposición adicional 4 de la Ley 35/2006'), [
   { url: 'https://www.boe.es/buscar/act.php?id=BOE-A-2006-20764' },
 ]);
+const provisionSource = { tipo: 'normativa', extracto: 'Es necesario conservar la documentación justificativa de la medida.',
+  url: 'https://www.boe.es/buscar/act.php?id=BOE-A-2006-20764#da-4' };
+const provisionQuestion = 'IRPF, referencia BOE-A-2006-20764, bloque oficial da-4';
+assert.equal(exactProvisionEvidence(provisionQuestion, [provisionSource]), provisionSource);
+assert.equal(exactProvisionEvidence(provisionQuestion, [{ ...provisionSource, url: provisionSource.url.replace('#da-4', '#da-5') }]), null);
+assert.equal(exactProvisionEvidence(provisionQuestion, [{ ...provisionSource, url: provisionSource.url.replace('2006-20764', '2014-12328') }]), null);
+assert.equal(exactProvisionEvidence('Consulta general sin bloque', [provisionSource]), null);
 
 const today = '2026-12-10';
 const owner = { id: 'qa-owner', email: 'owner@example.invalid', role: 'user' };

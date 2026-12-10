@@ -4,7 +4,7 @@ import { fiscalActor, recordForActor, requireCompany, validId } from './assistan
 import { trustedKnowledge } from './knowledgePolicy.mjs';
 import { verifyOfficialFiscalSources } from './officialFiscalEvidence.mjs';
 import {
-  answerSchema, buildAnswerPrompt, buildSearchPrompt, detectTax, finalAnswer,
+  answerSchema, buildAnswerPrompt, buildSearchPrompt, detectTax, exactProvisionEvidence, finalAnswer,
   needsAdvisor, readProviderJson, REVIEW_MODEL, safeQuestion, sourceSchema, supplementalStatutes, WEB_MODEL,
 } from './answerPolicy.mjs';
 
@@ -150,6 +150,17 @@ async function webAnswer(base44, actor, companyId, question, prior, dateTime, ne
   });
   const reply = finalAnswer(draft);
   if (!reply) {
+    const provision = exactProvisionEvidence(question, sources);
+    if (provision) {
+      return {
+        ...fallback,
+        respuesta: 'He comprobado la disposición oficial. Este extracto recoge parte de los requisitos:\n\n' +
+          provision.extracto +
+          '\n\nConsulta el texto completo para comprobar los demás requisitos y pide a Taxea que valore su aplicación a tu caso.',
+        estado_evidencia: 'verificada',
+        fuentes_usadas: [{ nombre: provision.nombre, url: provision.url, tipo: provision.tipo }],
+      };
+    }
     console.info('taxea_fiscal_answer_unconfirmed', { verifiedSources: sources.length });
     return fallback;
   }
