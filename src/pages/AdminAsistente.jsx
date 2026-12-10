@@ -1,11 +1,11 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { base44 } from '@/api/base44Client';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import PageHeader from '@/components/ui/PageHeader';
 import RiesgoBadge from '@/components/asistente/RiesgoBadge';
@@ -18,6 +18,38 @@ import { cn } from '@/lib/utils';
 
 const IMPUESTOS = ['irpf','iva','igic','sociedades','facturacion','gastos_deducibles','modelos','retenciones','general','otro'];
 const RIESGOS = ['verde','amarillo','rojo'];
+const ESTADOS_CONSULTA = {
+  respondida: 'Respondida',
+  derivada_asesor: 'Pendiente de revisión',
+  cerrada: 'Revisión cerrada',
+};
+const DOMINIOS_OFICIALES = new Set([
+  'boe.es', 'www.boe.es', 'sede.agenciatributaria.gob.es',
+  'www.gobiernodecanarias.org', 'www3.gobiernodecanarias.org',
+  'petete.tributos.hacienda.gob.es', 'petete.hacienda.gob.es',
+  'serviciostelematicosext.hacienda.gob.es', 'eur-lex.europa.eu',
+  'curia.europa.eu', 'juris.curia.europa.eu',
+]);
+const TIPOS_DE_FUENTE = {
+  normativa: 'Normativa',
+  ayuda_oficial: 'Guía oficial',
+  consulta_tributaria: 'Consulta tributaria',
+  criterio_economico_administrativo: 'Criterio económico-administrativo',
+  jurisprudencia_ue: 'Jurisprudencia de la UE',
+};
+
+function fuentesEnConsulta(consulta) {
+  if (consulta?.estado_evidencia !== 'verificada' || !Array.isArray(consulta.fuentes_usadas)) return [];
+  return consulta.fuentes_usadas.filter(fuente => {
+    try {
+      if (typeof fuente?.url !== 'string' || typeof fuente.nombre !== 'string') return false;
+      const url = new URL(fuente.url);
+      return url.protocol === 'https:' && !url.username && !url.password && !url.port && DOMINIOS_OFICIALES.has(url.hostname);
+    } catch {
+      return false;
+    }
+  });
+}
 
 const defaultRespuesta = {
   titulo: '', pregunta_tipo: '', palabras_clave: [],
@@ -26,31 +58,46 @@ const defaultRespuesta = {
 };
 
 export default function AdminAsistente() {
-  const { user, isAdmin } = useOutletContext() || {};
+  const { isAdmin } = useOutletContext() || {};
   const [tab, setTab] = useState('consultas');
   const [consultas, setConsultas] = useState([]);
   const [respuestasBase, setRespuestasBase] = useState([]);
   const [loading, setLoading] = useState(true);
   const [filtroRiesgo, setFiltroRiesgo] = useState('all');
   const [filtroImpuesto, setFiltroImpuesto] = useState('all');
+  const [filtroEstado, setFiltroEstado] = useState('all');
   const [showForm, setShowForm] = useState(false);
   const [editando, setEditando] = useState(null);
   const [form, setForm] = useState(defaultRespuesta);
   const [kwInput, setKwInput] = useState('');
   const [busqueda, setBusqueda] = useState('');
   const [knowledgeError,setKnowledgeError]=useState('');
+  const [errorCarga, setErrorCarga] = useState('');
+  const [consultaSeleccionada, setConsultaSeleccionada] = useState(null);
+  const [cerrando, setCerrando] = useState(false);
+  const [errorRevision, setErrorRevision] = useState('');
+  const cierreEnCurso = useRef(false);
 
   useEffect(() => { if (isAdmin) loadAll(); }, [isAdmin]);
 
   const loadAll = async () => {
     setLoading(true);
-    const [c, r] = await Promise.all([
-      base44.entities.AIConsulta.list('-created_date', 200),
-      base44.entities.AIRespuestaBase.list('-created_date', 100),
-    ]);
-    setConsultas(c || []);
-    setRespuestasBase(r || []);
-    setLoading(false);
+    setErrorCarga('');
+    try {
+      const [recientes, pendientes, respuestas] = await Promise.all([
+        base44.entities.AIConsulta.list('-created_date', 200),
+        base44.entities.AIConsulta.filter({ estado: 'derivada_asesor' }, '-revision_solicitada_en', 200),
+        base44.entities.AIRespuestaBase.list('-created_date', 100),
+      ]);
+      const combinadas = new Map((pendientes || []).map(consulta => [consulta.id, consulta]));
+      for (const consulta of recientes || []) combinadas.set(consulta.id, consulta);
+      setConsultas([...combinadas.values()]);
+      setRespuestasBase(respuestas || []);
+    } catch {
+      setErrorCarga('No se pudieron cargar todas las consultas. Vuelve a intentarlo.');
+    } finally {
+      setLoading(false);
+    }
   };
 
   if (!isAdmin) {
@@ -81,7 +128,8 @@ export default function AdminAsistente() {
     const riesgoOk = filtroRiesgo === 'all' || c.nivel_riesgo === filtroRiesgo;
     const impOk = filtroImpuesto === 'all' || c.impuesto_detectado === filtroImpuesto;
     const busOk = !busqueda || c.pregunta?.toLowerCase().includes(busqueda.toLowerCase());
-    return riesgoOk && impOk && busOk;
+    const estadoOk = filtroEstado === 'all' || c.estado === filtroEstado;
+    return riesgoOk && impOk && busOk && estadoOk;
   });
 
   const abrirForm = (r = null) => {
@@ -115,18 +163,27 @@ export default function AdminAsistente() {
     }catch(error){setKnowledgeError(error?.response?.data?.error||'No se pudo confirmar la revisión. Actualiza antes de reintentar.');}
   };
 
-  const crearTareaDesdeConsulta = async (consulta) => {
-    await base44.entities.Task.create({
-      company_id: consulta.company_id,
-      titulo: `Revisión fiscal: ${consulta.pregunta?.slice(0, 60)}`,
-      descripcion: `Consulta derivada desde Asistente Fiscal.\n\nPregunta: ${consulta.pregunta}\n\nRespuesta orientativa: ${consulta.respuesta}`,
-      prioridad: consulta.nivel_riesgo === 'rojo' ? 'alta' : 'media',
-      estado: 'pendiente_taxea',
-      responsable: 'taxea',
-      creada_por: user?.email,
-    });
-    await base44.entities.AIConsulta.update(consulta.id, { tarea_creada: true, estado: 'cerrada' });
-    loadAll();
+  const abrirConsulta = (consulta) => {
+    setErrorRevision('');
+    setConsultaSeleccionada(consulta);
+  };
+
+  const cerrarRevision = async () => {
+    const consulta = consultaSeleccionada;
+    if (!isAdmin || !consulta?.id || consulta.estado !== 'derivada_asesor' || cierreEnCurso.current) return;
+    cierreEnCurso.current = true;
+    setCerrando(true);
+    setErrorRevision('');
+    try {
+      await base44.entities.AIConsulta.update(consulta.id, { estado: 'cerrada' });
+      setConsultas(prev => prev.map(item => item.id === consulta.id ? { ...item, estado: 'cerrada' } : item));
+      setConsultaSeleccionada(prev => prev?.id === consulta.id ? { ...prev, estado: 'cerrada' } : prev);
+    } catch {
+      setErrorRevision('No se pudo cerrar la revisión. Vuelve a intentarlo.');
+    } finally {
+      cierreEnCurso.current = false;
+      setCerrando(false);
+    }
   };
 
   const TABS = [
@@ -134,10 +191,17 @@ export default function AdminAsistente() {
     { id: 'base', label: 'Base de respuestas', icon: BookOpen, count: respuestasBase.length },
     { id: 'analytics', label: 'Analítica', icon: BarChart2 },
   ];
+  const fuentesSeleccionadas = fuentesEnConsulta(consultaSeleccionada);
 
   return (
     <div className="p-4 lg:p-6 space-y-6">
       {knowledgeError&&<p role="alert" className="text-sm text-destructive">{knowledgeError}</p>}
+      {errorCarga && (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="alert" className="text-sm text-destructive">{errorCarga}</p>
+          <Button type="button" variant="outline" size="sm" onClick={loadAll} disabled={loading}>Reintentar</Button>
+        </div>
+      )}
       <PageHeader
         title="Panel IA Fiscal"
         subtitle="Gestión del Asistente Fiscal Taxea — consultas, entrenamiento y analítica"
@@ -154,7 +218,7 @@ export default function AdminAsistente() {
         {[
           { label: 'Consultas totales', value: totalConsultas, icon: MessageSquare, color: 'text-primary' },
           { label: 'En riesgo alto', value: criticas, icon: AlertTriangle, color: 'text-red-500' },
-          { label: 'Derivadas al asesor', value: derivadas, icon: CheckSquare, color: 'text-amber-500' },
+          { label: 'Pendientes de revisión', value: derivadas, icon: CheckSquare, color: 'text-amber-500' },
           { label: 'Valoradas útil', value: utiles, icon: ThumbsUp, color: 'text-emerald-500' },
         ].map((k, i) => (
           <div key={i} className="bg-card border border-border/60 rounded-xl p-4">
@@ -216,6 +280,15 @@ export default function AdminAsistente() {
                 {IMPUESTOS.map(i => <SelectItem key={i} value={i}>{i}</SelectItem>)}
               </SelectContent>
             </Select>
+            <Select value={filtroEstado} onValueChange={setFiltroEstado}>
+              <SelectTrigger aria-label="Estado de la consulta" className="w-48"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Todos los estados</SelectItem>
+                {Object.entries(ESTADOS_CONSULTA).map(([estado, etiqueta]) => (
+                  <SelectItem key={estado} value={estado}>{etiqueta}</SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
 
           {loading ? (
@@ -239,6 +312,9 @@ export default function AdminAsistente() {
                         {c.tarea_creada && (
                           <span className="text-xs bg-blue-50 text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">✓ Tarea creada</span>
                         )}
+                        {ESTADOS_CONSULTA[c.estado] && (
+                          <span className="rounded-full border border-border px-2 py-0.5 text-xs text-muted-foreground">{ESTADOS_CONSULTA[c.estado]}</span>
+                        )}
                         {c.valoracion === 'util' && <ThumbsUp className="w-3.5 h-3.5 text-emerald-500" />}
                         {c.valoracion === 'no_util' && <ThumbsDown className="w-3.5 h-3.5 text-red-400" />}
                       </div>
@@ -246,17 +322,15 @@ export default function AdminAsistente() {
                       <p className="text-xs text-muted-foreground line-clamp-2 mb-1">{c.respuesta}</p>
                       <div className="flex flex-wrap items-center gap-2">
                         <p className="text-xs text-muted-foreground">{new Date(c.created_date).toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })}</p>
-                        {c.fuente === 'ia_generada' && <span className="text-xs text-blue-600 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded-full">IA + Web</span>}
+                        {c.fuente === 'ia_generada' && <span className="text-xs text-blue-600 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded-full">IA</span>}
                         {c.fuente === 'preaprobada' && <span className="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded-full">Base interna</span>}
                         {c.requiere_entrenamiento && <span className="text-xs text-orange-700 bg-orange-50 border border-orange-200 px-1.5 py-0.5 rounded-full">⚠ Revisar</span>}
                       </div>
                     </div>
                     <div className="flex items-center gap-2 flex-shrink-0">
-                      {!c.tarea_creada && (
-                        <Button size="sm" variant="outline" onClick={() => crearTareaDesdeConsulta(c)} className="text-xs h-7 gap-1">
-                          <CheckSquare className="w-3 h-3" /> Tarea
-                        </Button>
-                      )}
+                      <Button type="button" size="sm" variant="outline" onClick={() => abrirConsulta(c)}>
+                        Ver consulta
+                      </Button>
                     </div>
                   </div>
                 </div>
@@ -384,11 +458,9 @@ export default function AdminAsistente() {
                     <div key={c.id} className="flex items-start gap-3 p-3 bg-muted/40 rounded-lg">
                       <RiesgoBadge nivel={c.nivel_riesgo} compact />
                       <p className="text-sm flex-1 text-foreground">{c.pregunta}</p>
-                      {!c.tarea_creada && (
-                        <Button size="sm" variant="outline" onClick={() => crearTareaDesdeConsulta(c)} className="text-xs h-7 flex-shrink-0 gap-1">
-                          <CheckSquare className="w-3 h-3" /> Tarea
-                        </Button>
-                      )}
+                      <Button type="button" size="sm" variant="outline" onClick={() => abrirConsulta(c)}>
+                        Ver consulta
+                      </Button>
                     </div>
                   ))}
               </div>
@@ -396,6 +468,61 @@ export default function AdminAsistente() {
           </div>
         </div>
       )}
+
+      <Dialog
+        open={Boolean(consultaSeleccionada)}
+        onOpenChange={open => { if (!open && !cerrando) setConsultaSeleccionada(null); }}
+      >
+        {consultaSeleccionada && (
+          <DialogContent className="max-h-[90dvh] max-w-2xl overflow-y-auto">
+            <DialogHeader>
+              <DialogTitle>Consulta fiscal</DialogTitle>
+              <DialogDescription>{ESTADOS_CONSULTA[consultaSeleccionada.estado] || 'Detalle de la consulta'}</DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4 text-sm">
+              <section>
+                <h3 className="mb-1 font-semibold">Pregunta</h3>
+                <p className="whitespace-pre-wrap break-words">{consultaSeleccionada.pregunta}</p>
+              </section>
+              <section>
+                <h3 className="mb-1 font-semibold">Respuesta orientativa</h3>
+                <p className="whitespace-pre-wrap break-words">{consultaSeleccionada.respuesta || 'Respuesta pendiente.'}</p>
+              </section>
+              {fuentesSeleccionadas.length > 0 ? (
+                <section>
+                  <h3 className="mb-1 font-semibold">Fuentes comprobadas</h3>
+                  <ul className="space-y-1">
+                    {fuentesSeleccionadas.map(fuente => (
+                      <li key={fuente.url} className="break-words">
+                        <a href={fuente.url} target="_blank" rel="noopener noreferrer" className="font-medium text-primary underline">
+                          {fuente.nombre}
+                        </a>
+                        {TIPOS_DE_FUENTE[fuente.tipo] && (
+                          <span className="ml-1.5 text-muted-foreground">{TIPOS_DE_FUENTE[fuente.tipo]}</span>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ) : (
+                <p className="text-muted-foreground">
+                  {consultaSeleccionada.estado_evidencia === 'criterio_interno'
+                    ? 'Orientación basada en criterio interno de Taxea.'
+                    : 'La consulta carece de fuentes oficiales comprobadas.'}
+                </p>
+              )}
+              {errorRevision && <p role="alert" className="text-destructive">{errorRevision}</p>}
+            </div>
+            {consultaSeleccionada.estado === 'derivada_asesor' && (
+              <div className="flex justify-end">
+                <Button type="button" onClick={cerrarRevision} disabled={cerrando}>
+                  {cerrando ? 'Guardando…' : 'Marcar como revisada'}
+                </Button>
+              </div>
+            )}
+          </DialogContent>
+        )}
+      </Dialog>
 
       {/* Modal respuesta base */}
       <Dialog open={showForm} onOpenChange={setShowForm}>

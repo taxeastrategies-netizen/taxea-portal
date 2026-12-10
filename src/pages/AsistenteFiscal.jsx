@@ -1,245 +1,251 @@
-import { useState, useRef, useEffect } from 'react';
-import { useOutletContext } from 'react-router-dom';
+import { useEffect, useRef, useState } from 'react';
+import { Link, useOutletContext } from 'react-router-dom';
+import { AlertCircle, BarChart2, MessageSquare, RefreshCw, Send, Sparkles } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
-import { Button } from '@/components/ui/button';
-import { Textarea } from '@/components/ui/textarea';
 import MensajeChat from '@/components/asistente/MensajeChat';
 import SugerenciasRapidas from '@/components/asistente/SugerenciasRapidas';
-import {
-  Send, Sparkles, MessageSquare,
-  AlertCircle, RefreshCw, BarChart2
-} from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import NoCompanyState from '@/components/ui/NoCompanyState';
+import { Textarea } from '@/components/ui/textarea';
 
-const AVISO_LEGAL = 'La información facilitada tiene carácter orientativo y general. No constituye asesoramiento fiscal vinculante ni sustituye la revisión profesional personalizada por parte de Taxea Strategies.';
-
-const sesionId = `ses_${Date.now()}_${Math.random().toString(36).slice(2)}`;
-
-const msgBienvenida = {
+const MAX_QUESTION_LENGTH = 4000;
+const AVISO_LEGAL = 'Respuestas orientativas. Para confirmar cómo se aplica una norma a tu caso, solicita una revisión a Taxea.';
+const BIENVENIDA = {
   id: 'welcome',
   rol: 'assistant',
-  contenido: `¡Hola! Soy el **Asistente Fiscal Taxea** 👋
-
-Puedo ayudarte con consultas sobre **IVA, IRPF, IGIC, gastos deducibles, modelos tributarios, facturación** y mucho más.
-
-Recuerda que mis respuestas son orientativas. El equipo de **Taxea Strategies** supervisa y valida la información para garantizar calidad y precisión.
-
-¿En qué puedo ayudarte hoy?`,
-  hora: new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
-  nivel_riesgo: null,
+  contenido: 'Puedo orientarte sobre **IVA, IGIC, IRPF, gastos deducibles, facturación y modelos tributarios**. ¿Qué necesitas saber?',
 };
 
-export default function AsistenteFiscal() {
-  const { company, user, isAdmin } = useOutletContext() || {};
-  const [mensajes, setMensajes] = useState([msgBienvenida]);
+function horaActual() {
+  return new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+}
+
+function errorConsulta(error) {
+  const status = Number(error?.response?.status || error?.status);
+  if (status === 429) return 'Has alcanzado el límite de consultas. Vuelve a intentarlo más tarde.';
+  if ([401, 403, 404].includes(status)) return 'Comprueba que tienes una sesión activa y acceso a la empresa seleccionada.';
+  if (status === 413) return 'Acorta la consulta a 4.000 caracteres como máximo.';
+  return 'No se ha podido obtener una respuesta. Tu pregunta sigue en el cuadro de texto para volver a intentarlo.';
+}
+
+function ConversacionFiscal({ companyId, isAdmin, sessionId, onNuevaConversacion }) {
+  const [mensajes, setMensajes] = useState([BIENVENIDA]);
   const [input, setInput] = useState('');
   const [cargando, setCargando] = useState(false);
+  const [error, setError] = useState('');
   const [mostrarSugerencias, setMostrarSugerencias] = useState(true);
-  const [scrollBottom, setScrollBottom] = useState(true);
-  const endRef = useRef(null);
+  const chatRef = useRef(null);
   const textareaRef = useRef(null);
+  const scrollBottom = useRef(true);
+  const enviando = useRef(false);
+  const activa = useRef(true);
 
   useEffect(() => {
-    if (scrollBottom) endRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [mensajes, cargando]);
+    activa.current = true;
+    return () => { activa.current = false; };
+  }, []);
 
-  const enviar = async (texto) => {
-    const pregunta = (texto || input).trim();
-    if (!pregunta || cargando || !company?.id) return;
+  useEffect(() => {
+    const chat = chatRef.current;
+    if (chat && scrollBottom.current) chat.scrollTop = chat.scrollHeight;
+  }, [mensajes, cargando, mostrarSugerencias]);
 
+  const enviar = async (texto = input) => {
+    const pregunta = texto.trim();
+    if (!pregunta || enviando.current) return;
+    if (pregunta.length > MAX_QUESTION_LENGTH) {
+      setError('Acorta la consulta a 4.000 caracteres como máximo.');
+      return;
+    }
+
+    enviando.current = true;
+    scrollBottom.current = true;
     setMostrarSugerencias(false);
+    setError('');
     setInput('');
     setCargando(true);
 
-    const msgUsuario = {
-      id: String(Date.now()),
-      nivel_riesgo: null,
-      rol: 'user',
-      contenido: pregunta,
-      hora: new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
-    };
-    setMensajes(prev => [...prev, msgUsuario]);
-
+    const idPregunta = crypto.randomUUID();
     const historial = mensajes
-      .filter(m => m.rol !== 'welcome' && m.id !== 'welcome')
+      .filter(mensaje => mensaje.id !== BIENVENIDA.id)
       .slice(-6)
-      .map(m => ({ rol: m.rol, contenido: m.contenido }));
+      .map(({ rol, contenido }) => ({ rol, contenido }));
+    setMensajes(prev => [...prev, { id: idPregunta, rol: 'user', contenido: pregunta, hora: horaActual() }]);
 
-    const res = await base44.functions.invoke('asistenteFiscal', {
-      pregunta,
-      company_id: company.id,
-      historial,
-      sesion_id: sesionId,
-    });
+    try {
+      const { data } = await base44.functions.invoke('asistenteFiscal', {
+        pregunta,
+        company_id: companyId,
+        historial,
+        sesion_id: sessionId,
+      });
+      if (!activa.current) return;
+      if (typeof data?.respuesta !== 'string' || !data.respuesta.trim()) throw new Error('CONSULTA_SIN_RESPUESTA');
 
-    const data = res.data;
-    const msgAsistente = {
-      id: String(Date.now() + 1),
-      rol: 'assistant',
-      contenido: data.respuesta || 'No pude procesar tu consulta. Por favor, inténtalo de nuevo.',
-      hora: new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' }),
-      nivel_riesgo: data.nivel_riesgo,
-      nivel_confianza: data.nivel_confianza,
-      impuesto: data.impuesto_detectado,
-      sugerencias: data.sugerencias || [],
-      fuente: data.fuente,
-      fuentes_usadas: data.fuentes_usadas || [],
-      derivar_asesor: data.derivar_asesor,
-      consulta_id: data.consulta_id,
-    };
-
-    setMensajes(prev => [...prev, msgAsistente]);
-    setCargando(false);
-  };
-
-  const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      enviar();
+      setMensajes(prev => [...prev, {
+        id: crypto.randomUUID(),
+        rol: 'assistant',
+        contenido: data.respuesta,
+        hora: horaActual(),
+        nivel_riesgo: data.nivel_riesgo,
+        impuesto: data.impuesto_detectado,
+        estado_evidencia: data.estado_evidencia,
+        fecha_consulta: data.fecha_consulta,
+        fuentes_usadas: data.fuentes_usadas,
+        derivar_asesor: data.derivar_asesor === true,
+        consulta_id: data.consulta_id,
+      }]);
+    } catch (requestError) {
+      if (!activa.current) return;
+      setMensajes(prev => prev.filter(mensaje => mensaje.id !== idPregunta));
+      setInput(pregunta);
+      setError(errorConsulta(requestError));
+      textareaRef.current?.focus();
+    } finally {
+      enviando.current = false;
+      if (activa.current) setCargando(false);
     }
   };
 
-  const limpiarChat = () => {
-    setMensajes([msgBienvenida]);
-    setMostrarSugerencias(true);
-    setInput('');
-  };
-
-  const crearTareaDesdeConsulta = async (mensaje) => {
-    if (!company?.id) return;
-    await base44.entities.Task.create({
-      company_id: company.id,
-      titulo: `Revisión fiscal: ${mensajes.find(m => m.rol === 'user' && mensajes.indexOf(m) < mensajes.indexOf(mensaje))?.contenido?.slice(0, 60) || 'Consulta del asistente'}`,
-      descripcion: `Consulta derivada desde el Asistente Fiscal Taxea.\n\nRespuesta orientativa del asistente:\n${mensaje.contenido}`,
-      prioridad: mensaje.nivel_riesgo === 'rojo' ? 'alta' : 'media',
-      estado: 'pendiente_taxea',
-      responsable: 'taxea',
-      creada_por: user?.email,
+  const solicitarRevision = async (consultaId) => {
+    const { data } = await base44.functions.invoke('asistenteFiscal', {
+      action: 'request_review',
+      company_id: companyId,
+      consulta_id: consultaId,
     });
-    if (mensaje.consulta_id) {
-      await base44.functions.invoke('valorarConsulta', { consulta_id: mensaje.consulta_id, tarea_creada: true });
-    }
+    if (data?.ok !== true || data.reviewRequested !== true) throw new Error('REVISION_NO_CONFIRMADA');
   };
 
   return (
-    <div className="flex flex-col h-[calc(100vh-4rem)] max-h-[900px]">
-      {/* Header */}
-      <div className="flex-shrink-0 px-6 py-4 border-b border-border/60 bg-card">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-primary to-primary/60 flex items-center justify-center shadow-sm">
-              <Sparkles className="w-5 h-5 text-white" />
-            </div>
-            <div>
-              <h1 className="font-jakarta font-bold text-foreground text-lg leading-tight">Asistente Fiscal Taxea</h1>
-              <div className="flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                <span className="text-xs text-muted-foreground">Activo · Supervisado por Taxea Strategies</span>
-              </div>
-            </div>
+    <div className="flex h-[calc(100dvh-4rem)] min-h-[410px] max-h-[900px] flex-col">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-card px-4 py-3 sm:px-6 sm:py-4">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-primary text-primary-foreground">
+            <Sparkles aria-hidden="true" className="h-5 w-5" />
           </div>
-          <div className="flex items-center gap-2">
-            {isAdmin && (
-              <Button variant="outline" size="sm" asChild>
-                <a href="/admin-asistente" className="gap-2 text-xs">
-                  <BarChart2 className="w-3.5 h-3.5" /> Panel admin
-                </a>
-              </Button>
-            )}
-            <button onClick={limpiarChat} className="p-2 rounded-lg hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors" title="Nueva conversación">
-              <RefreshCw className="w-4 h-4" />
-            </button>
-          </div>
+          <h1 className="font-jakarta text-lg font-bold leading-tight text-foreground">Asistente Fiscal Taxea</h1>
         </div>
-      </div>
+        <div className="flex items-center gap-2">
+          {isAdmin && (
+            <Button variant="outline" size="sm" asChild>
+              <Link to="/admin-asistente" className="gap-2 text-xs">
+                <BarChart2 aria-hidden="true" className="h-3.5 w-3.5" />
+                Panel admin
+              </Link>
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={onNuevaConversacion}
+            aria-label="Nueva conversación"
+            title="Nueva conversación"
+            className="h-10 w-10"
+          >
+            <RefreshCw aria-hidden="true" className="h-4 w-4" />
+          </Button>
+        </div>
+      </header>
 
-      {/* Área de mensajes */}
       <div
-        className="flex-1 overflow-y-auto px-4 py-4 space-y-4 bg-background"
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          setScrollBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 100);
+        ref={chatRef}
+        className="min-h-0 flex-1 space-y-4 overflow-y-auto bg-background px-4 py-4"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          scrollBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100;
         }}
       >
-        {mensajes.map((msg) => (
-          <MensajeChat key={msg.id} mensaje={msg} onCrearTarea={crearTareaDesdeConsulta} />
-        ))}
-
-        {/* Indicador de escritura */}
-        {cargando && (
-          <div className="flex gap-2">
-            <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-primary/60 flex items-center justify-center flex-shrink-0">
-              <span className="text-white text-xs font-bold">T</span>
-            </div>
-            <div className="bg-card border border-border/60 rounded-2xl rounded-tl-sm px-4 py-3">
-              <div className="flex items-center gap-1">
-                {[0, 1, 2].map(i => (
-                  <span
-                    key={i}
-                    className="w-2 h-2 bg-primary/60 rounded-full animate-bounce"
-                    style={{ animationDelay: `${i * 0.15}s` }}
-                  />
-                ))}
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Sugerencias */}
-        {mostrarSugerencias && mensajes.length <= 1 && (
-          <div className="mt-2">
-            <SugerenciasRapidas onSelect={(p) => enviar(p)} />
-          </div>
-        )}
-
-        <div ref={endRef} />
+        <div role="log" aria-label="Conversación fiscal" className="space-y-4">
+          {mensajes.map(mensaje => (
+            <MensajeChat key={mensaje.id} mensaje={mensaje} companyId={companyId} onSolicitarRevision={solicitarRevision} />
+          ))}
+        </div>
+        {cargando && <p role="status" className="text-sm text-muted-foreground">Preparando respuesta…</p>}
+        {mostrarSugerencias && !cargando && <SugerenciasRapidas onSelect={enviar} />}
       </div>
 
-      {/* Aviso legal */}
-      <div className="flex-shrink-0 px-4 py-2 bg-muted/40 border-t border-border/40">
-        <div className="flex items-start gap-2">
-          <AlertCircle className="w-3.5 h-3.5 text-muted-foreground flex-shrink-0 mt-0.5" />
-          <p className="text-xs text-muted-foreground leading-relaxed">{AVISO_LEGAL}</p>
-        </div>
-      </div>
-
-      {/* Input */}
-      <div className="flex-shrink-0 px-4 pb-4 pt-3 border-t border-border/60 bg-card">
-        <div className="flex gap-2 items-end">
-          <div className="flex-1 relative">
-            <Textarea
-              ref={textareaRef}
-              value={input}
-              onChange={e => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="Escribe tu consulta fiscal... (Enter para enviar)"
-              className="resize-none min-h-[44px] max-h-[120px] pr-12 text-sm"
-              rows={1}
-              disabled={cargando}
-            />
-            <div className="absolute right-2 bottom-2">
-              <Button
-                size="icon"
-                className="h-7 w-7 rounded-lg"
-                onClick={() => enviar()}
-                disabled={!input.trim() || cargando}
-              >
-                <Send className="w-3.5 h-3.5" />
-              </Button>
-            </div>
+      <form
+        className="shrink-0 border-t border-border/60 bg-card px-4 pb-4 pt-3"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void enviar();
+        }}
+      >
+        <div className="mb-2 flex items-start gap-2 text-xs leading-relaxed text-muted-foreground">
+          <AlertCircle aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <div>
+            <p id="aviso-fiscal">{AVISO_LEGAL}</p>
+            <p id="aviso-privacidad-fiscal">Describe el caso sin NIF, IBAN, nombres de terceros ni otros datos identificativos.</p>
           </div>
         </div>
-
-        {/* Shortcuts */}
+        {error && <p role="alert" className="mb-2 text-sm text-destructive">{error}</p>}
+        <div className="flex items-end gap-2">
+          <label htmlFor="consulta-fiscal" className="sr-only">Consulta fiscal</label>
+          <Textarea
+            id="consulta-fiscal"
+            ref={textareaRef}
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              void enviar();
+            }}
+            placeholder="Escribe tu consulta fiscal"
+            aria-describedby="aviso-fiscal aviso-privacidad-fiscal"
+            className="max-h-[120px] min-h-11 flex-1 resize-none text-base"
+            rows={1}
+            maxLength={MAX_QUESTION_LENGTH}
+            readOnly={cargando}
+          />
+          <Button
+            type="submit"
+            size="icon"
+            className="h-11 w-11 shrink-0"
+            aria-label="Enviar consulta"
+            disabled={!input.trim() || cargando}
+          >
+            <Send aria-hidden="true" className="h-4 w-4" />
+          </Button>
+        </div>
         {!mostrarSugerencias && (
           <button
+            type="button"
             onClick={() => setMostrarSugerencias(true)}
-            className="flex items-center gap-1.5 mt-2 text-xs text-muted-foreground hover:text-primary transition-colors"
+            className="mt-2 flex items-center gap-1.5 text-xs text-muted-foreground hover:text-primary"
           >
-            <MessageSquare className="w-3 h-3" />
+            <MessageSquare aria-hidden="true" className="h-3 w-3" />
             Ver preguntas frecuentes
           </button>
         )}
-      </div>
+      </form>
     </div>
+  );
+}
+
+function AsistentePorEmpresa({ companyId, isAdmin }) {
+  const [sessionId, setSessionId] = useState(() => crypto.randomUUID());
+  return (
+    <ConversacionFiscal
+      key={sessionId}
+      companyId={companyId}
+      isAdmin={isAdmin}
+      sessionId={sessionId}
+      onNuevaConversacion={() => setSessionId(crypto.randomUUID())}
+    />
+  );
+}
+
+export default function AsistenteFiscal() {
+  const { company, user, isAdmin } = useOutletContext() || {};
+  if (!company?.id) return <NoCompanyState pageName="el asistente fiscal" />;
+
+  return (
+    <AsistentePorEmpresa
+      key={JSON.stringify([user?.id ?? user?.email, company.id])}
+      companyId={company.id}
+      isAdmin={isAdmin}
+    />
   );
 }

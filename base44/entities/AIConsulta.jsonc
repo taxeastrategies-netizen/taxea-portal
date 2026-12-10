@@ -82,6 +82,42 @@
     "requiere_entrenamiento": {
       "type": "boolean",
       "default": false
+    },
+    "solicitante_id": {
+      "type": "string"
+    },
+    "revision_solicitada_en": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "fecha_consulta": {
+      "type": "string",
+      "format": "date"
+    },
+    "estado_evidencia": {
+      "enum": [
+        "verificada",
+        "criterio_interno",
+        "insuficiente"
+      ],
+      "type": "string"
+    },
+    "fuentes_usadas": {
+      "items": {
+        "type": "object",
+        "properties": {
+          "tipo": {
+            "type": "string"
+          },
+          "nombre": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "type": "array"
     }
   },
   "required": [
@@ -89,17 +125,61 @@
     "pregunta"
   ],
   "rls": {
-    "create": {
-      "data.company_id": "{{user.data.company_id}}"
-    },
-    "read": {
-      "data.company_id": "{{user.data.company_id}}"
-    },
     "update": {
-      "data.company_id": "{{user.data.company_id}}"
+      "$or": [
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        },
+        {
+          "user_condition": {
+            "role": "super_admin"
+          }
+        }
+      ]
     },
     "delete": {
-      "data.company_id": "{{user.data.company_id}}"
+      "$or": [
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        },
+        {
+          "user_condition": {
+            "role": "super_admin"
+          }
+        }
+      ]
+    },
+    "create": {
+      "$or": [
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        },
+        {
+          "user_condition": {
+            "role": "super_admin"
+          }
+        }
+      ]
+    },
+    "read": {
+      "$or": [
+        {
+          "user_condition": {
+            "role": "admin"
+          }
+        },
+        {
+          "user_condition": {
+            "role": "super_admin"
+          }
+        }
+      ]
     }
   }
 }

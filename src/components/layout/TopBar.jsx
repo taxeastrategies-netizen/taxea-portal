@@ -21,6 +21,7 @@ const BREADCRUMBS = {
   '/tax-accounting/lector-gastos': ['Fiscalidad y Contabilidad', 'OCR facturas recibidas'],
   '/tax-accounting/lector-ingresos': ['Fiscalidad y Contabilidad', 'OCR facturas emitidas'],
   '/tax-accounting/obligaciones': ['Fiscalidad y Contabilidad', 'Obligaciones Fiscales'],
+  '/tax-accounting/asistente': ['Fiscalidad y Contabilidad', 'Asistente Fiscal IA'],
   '/tax-accounting/impuestos': ['Fiscalidad y Contabilidad', 'Modelos tributarios'],
   '/tax-accounting/contabilidad': ['Fiscalidad y Contabilidad', 'Contabilidad'],
   '/tax-accounting': ['Fiscalidad y Contabilidad', 'Dashboard'],
@@ -52,7 +53,7 @@ const BREADCRUMBS = {
   '/contactos': ['Contactos'],
   '/documentos': ['Documentos'],
   '/timeline': ['Herramientas', 'Timeline'],
-  '/asistente': ['Herramientas', 'Asistente IA'],
+  '/asistente': ['Fiscalidad y Contabilidad', 'Asistente Fiscal IA'],
   '/': ['Dashboard'],
 };
 

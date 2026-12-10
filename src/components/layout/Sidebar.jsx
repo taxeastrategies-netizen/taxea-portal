@@ -34,11 +34,11 @@ const TAX_MODULES = [
   { id: 'lector-gastos', label: 'OCR facturas recibidas', icon: ScanLine, path: '/tax-accounting/lector-gastos' },
   { id: 'lector-ingresos', label: 'OCR facturas emitidas', icon: ScanText, path: '/tax-accounting/lector-ingresos' },
   { id: 'obligaciones', label: 'Calendario y obligaciones', icon: Calendar, path: '/tax-accounting/obligaciones' },
+  { id: 'asistente', label: 'Asistente Fiscal IA', icon: Sparkles, path: '/tax-accounting/asistente' },
   { id: 'impuestos', label: 'Modelos tributarios', icon: FileCheck, path: '/tax-accounting/impuestos' },
   { id: 'contabilidad', label: 'Contabilidad', icon: BookOpen, path: '/tax-accounting/contabilidad' },
   { id: 'registro-mercantil', label: 'Registro Mercantil', icon: Building2, path: '/tax-accounting/registro-mercantil' },
   { id: 'labor-ocr', label: 'OCR Laboral', icon: ScanLine, path: '/tax-accounting/labor-ocr' },
-  { id: 'asistente', label: 'Asistente fiscal IA', icon: Sparkles, path: '/tax-accounting/asistente', adminOnly: true },
 ];
 
 const DEPT_GROUPS = [
