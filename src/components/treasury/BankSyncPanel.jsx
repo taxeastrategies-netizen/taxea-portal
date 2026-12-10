@@ -22,19 +22,23 @@ const TIPO_CFG = {
   psd2:        { icon: Wifi,            label: 'Open Banking PSD2', color: 'text-indigo-600' },
 };
 
-export default function BankSyncPanel({ account, companyId }) {
+export default function BankSyncPanel({ account, companyId, onRefresh }) {
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [expanded, setExpanded] = useState(null);
+  const [notice, setNotice] = useState('');
 
   const loadLogs = async () => {
     setLoading(true);
-    const data = await base44.entities.BankSyncLog.filter(
-      { bank_account_id: account.id }, '-created_date', 20
-    );
-    setLogs(data);
-    setLoading(false);
+    try {
+      const data = await base44.entities.BankSyncLog.filter(
+        { company_id: companyId, bank_account_id: account.id }, '-created_date', 20
+      );
+      setLogs(data);
+    } catch {
+      setNotice('No se pudo cargar el historial de sincronización.');
+    } finally { setLoading(false); }
   };
 
   useEffect(() => { loadLogs(); }, [account.id]);
@@ -42,16 +46,20 @@ export default function BankSyncPanel({ account, companyId }) {
   const isOpenBanking = account.origen_datos === 'open_banking';
   const isEnableBanking = account.proveedor_integracion === 'enable_banking';
   const needsRenewal = isOpenBanking && account.estado_conexion === 'requiere_renovacion' && Boolean(account.institution_id);
-  const retryAuthorization = isEnableBanking && account.estado_conexion === 'pendiente' && Boolean(account.institution_id);
+  const retryAuthorization = isEnableBanking && ['pendiente', 'error'].includes(account.estado_conexion)
+    && Boolean(account.institution_id) && !account.autorizacion_completada && !account.provider_account_id;
+  const retryRenewal = isEnableBanking && account.estado_conexion === 'pendiente'
+    && Boolean(account.institution_id) && !account.autorizacion_completada;
   const canFinalize = isOpenBanking && !isEnableBanking && Boolean(account.requisition_id) && (!account.provider_account_id || account.estado_conexion === 'pendiente');
-  const canSync = isOpenBanking && (Boolean(account.provider_account_id) || canFinalize || needsRenewal || retryAuthorization);
+  const canSync = isOpenBanking && (Boolean(account.provider_account_id) || canFinalize || needsRenewal || retryAuthorization || retryRenewal);
 
   const handleSync = async () => {
     if (!canSync) return;
 
     setSyncing(true);
+    setNotice('');
     try {
-      const action = needsRenewal || retryAuthorization ? 'renew' : canFinalize ? 'finalize' : 'sync';
+      const action = needsRenewal || retryAuthorization || retryRenewal ? 'renew' : canFinalize ? 'finalize' : 'sync';
       const response = await base44.functions.invoke('openBanking', {
         action,
         bank_account_id: account.id,
@@ -65,9 +73,9 @@ export default function BankSyncPanel({ account, companyId }) {
         window.location.assign(payload.link);
         return;
       }
-      await loadLogs();
+      await Promise.all([loadLogs(), onRefresh?.()]);
     } catch (error) {
-      alert(error?.message || 'No se pudo sincronizar la cuenta bancaria.');
+      setNotice(error?.response?.data?.error || error?.message || 'No se pudo sincronizar la cuenta bancaria.');
     } finally {
       setSyncing(false);
     }
@@ -89,12 +97,13 @@ export default function BankSyncPanel({ account, companyId }) {
           <p className="text-xs text-slate-400">{account.nombre_banco} · {logs.length} registros</p>
         </div>
         <button onClick={handleSync} disabled={syncing || !canSync}
-          title={retryAuthorization ? 'Reintentar autorización bancaria' : needsRenewal ? 'Renovar consentimiento bancario' : canSync ? 'Sincronizar cuenta' : 'Para actualizar esta cuenta, reconecta el proveedor o importa un CSV.'}
+          title={retryAuthorization || retryRenewal ? 'Reintentar autorización bancaria' : needsRenewal ? 'Renovar consentimiento bancario' : canSync ? 'Sincronizar cuenta' : 'Para actualizar esta cuenta, reconecta el proveedor o importa un CSV.'}
           className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all">
           <RefreshCw className={cn("w-3.5 h-3.5", syncing && "animate-spin")} />
-          {syncing ? 'Sincronizando...' : retryAuthorization ? 'Reintentar autorización' : needsRenewal ? 'Renovar acceso bancario' : canFinalize ? 'Finalizar autorización' : 'Sync manual'}
+          {syncing ? 'Sincronizando...' : retryAuthorization || retryRenewal ? 'Reintentar autorización' : needsRenewal ? 'Renovar acceso bancario' : canFinalize ? 'Finalizar autorización' : 'Sincronizar'}
         </button>
       </div>
+      {notice && <p role="status" className="text-sm text-red-600">{notice}</p>}
 
       {logs.length === 0 ? (
         <div className="flex flex-col items-center py-10 text-center">

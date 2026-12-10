@@ -83,6 +83,7 @@ async function providerToken() {
 
 async function providerRequest(path: string, token: string, options: RequestInit = {}) {
   const response = await fetch(`${API_ROOT}${path}`, {
+    signal: AbortSignal.timeout(25000),
     ...options,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -92,10 +93,14 @@ async function providerRequest(path: string, token: string, options: RequestInit
     },
   });
   if (!response.ok) {
-    const detail = clean(await response.text().catch(() => ''), 500);
-    const error = Object.assign(new Error(`Enable Banking respondió ${response.status}${detail ? `: ${detail}` : ''}`), {
+    const payload = await response.json().catch(() => null);
+    const rawCode = clean(payload?.error, 64).toUpperCase();
+    const providerCode = /^[A-Z][A-Z_0-9]+$/.test(rawCode) ? rawCode : '';
+    const reason = providerCode ? ` (${providerCode})` : '';
+    const error = Object.assign(new Error(`Enable Banking respondió ${response.status}${reason}.`), {
       status: response.status === 429 ? 429 : 502,
       providerStatus: response.status,
+      providerCode,
     });
     throw error;
   }
@@ -133,6 +138,30 @@ async function sha256(value: string) {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+async function exchangeProof(companyId: string, state: string, authorizationId: string, sessionId: string, savedAt: string, proof?: string) {
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey('raw', encoder.encode(credentials().privateKey), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+  const payload = encoder.encode(JSON.stringify(['taxea-bank-exchange-v1', companyId, state, authorizationId, sessionId, savedAt]));
+  if (proof !== undefined) {
+    if (!/^[0-9a-f]{64}$/.test(proof)) return false;
+    return await crypto.subtle.verify('HMAC', key, Uint8Array.from(proof.match(/../g) || [], pair => parseInt(pair, 16)), payload);
+  }
+  const signature = await crypto.subtle.sign('HMAC', key, payload);
+  return Array.from(new Uint8Array(signature), byte => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function recoverExchange(token: string, sessionId: string) {
+  const session = await providerRequest(`/sessions/${encodeURIComponent(sessionId)}`, token);
+  const accountRefs = Array.isArray(session?.accounts_data) ? session.accounts_data : session?.accounts || [];
+  const accounts = await Promise.all(accountRefs.map(async (reference: any) => {
+    const uid = clean(reference?.uid || reference, 200);
+    if (!uid) return null;
+    const details = await providerRequest(`/accounts/${encodeURIComponent(uid)}/details`, token).catch(() => null);
+    return { ...(typeof reference === 'object' ? reference : {}), ...details, uid };
+  }));
+  return { ...session, session_id: sessionId, accounts: accounts.filter(Boolean) };
+}
+
 function normalizedEmail(value: unknown) {
   return clean(value, 320).toLowerCase();
 }
@@ -163,7 +192,15 @@ async function ownedTransaction(base44: any, companyId: string, transactionId: u
 }
 
 function accountIban(details: any) {
-  return clean(details?.account_id?.iban, 80);
+  return clean(details?.account_id?.iban, 80).replace(/\s/g, '').toUpperCase();
+}
+
+function completedAuthorization(account: any, state = clean(account?.oauth_state, 200)) {
+  const sessionId = clean(account?.session_id, 200);
+  // Starting a consent sets agreement_id to its state. Only the exchange sets it to the new session.
+  return Boolean(state && account.oauth_state === state && account.proveedor_integracion === 'enable_banking'
+    && account.provider_account_id && sessionId && account.agreement_id === sessionId
+    && account.activa !== false && account.estado_conexion !== 'desconectado');
 }
 
 function balanceValues(balances: any[]) {
@@ -340,6 +377,9 @@ async function syncProviderAccount(base44: any, token: string, account: any, req
     fetchTransactions(token, providerAccountId, requested),
   ]);
   const balances = balanceValues(balanceData?.balances || []);
+  if (!balanceData?.balances?.some((item: any) => item?.balance_amount?.amount != null && Number.isFinite(Number(item.balance_amount.amount)))) {
+    throw Object.assign(new Error('El banco todavía no ha publicado un saldo para esta cuenta. Reintenta la sincronización.'), { status: 502 });
+  }
   const normalized = await Promise.all((transactionData.rows || []).map((item: any) => normalizeTransaction(item, account.company_id, account.id, providerAccountId)));
   const result = await upsertTransactions(base44, account, normalized);
   const iban = accountIban(details) || account.iban || '';
@@ -350,6 +390,7 @@ async function syncProviderAccount(base44: any, token: string, account: any, req
     iban,
     ultimos_4: iban.slice(-4) || account.ultimos_4 || '',
     titular: clean(details?.name, 300) || account.titular || '',
+    provider_identification_hash: clean(details?.identification_hash, 1000) || account.provider_identification_hash || undefined,
     moneda: clean(details?.currency, 8) || account.moneda || 'EUR',
     saldo_disponible: balances.available,
     saldo_contable: balances.booked,
@@ -660,6 +701,11 @@ function syncAgeMs(account: any) {
   return Number.isFinite(timestamp) ? Date.now() - timestamp : Number.POSITIVE_INFINITY;
 }
 
+function bankStateAgeMs(account: any) {
+  const timestamp = Date.parse(account.updated_date || account.created_date || '');
+  return Number.isFinite(timestamp) ? Date.now() - timestamp : Number.POSITIVE_INFINITY;
+}
+
 async function createLog(base44: any, account: any, user: any, logType: 'psd2' | 'auto' = 'psd2') {
   return await base44.asServiceRole.entities.BankSyncLog.create({
     company_id: account.company_id,
@@ -712,7 +758,7 @@ async function startAuthorization(base44: any, token: string, user: any, company
   const expiry = consentExpiry(institution);
   const state = crypto.randomUUID();
   const redirect = safeRedirect(body.redirect_url);
-  const requestedType = clean(body.psu_type, 20).toLowerCase();
+  const requestedType = clean(body.psu_type || account.provider_psu_type, 20).toLowerCase();
   const supportedTypes = Array.isArray(institution?.psu_types) ? institution.psu_types : [];
   const psuType = ['business', 'personal'].includes(requestedType) && (!supportedTypes.length || supportedTypes.includes(requestedType))
     ? requestedType
@@ -727,15 +773,16 @@ async function startAuthorization(base44: any, token: string, user: any, company
       psu_type: psuType,
     }),
   });
+  const keepExistingAccess = renewal && account.estado_conexion === 'conectado' && Boolean(account.session_id && account.provider_account_id);
   await base44.asServiceRole.entities.BankAccount.update(account.id, {
-    estado_conexion: 'pendiente',
+    estado_conexion: keepExistingAccess ? 'conectado' : 'pendiente',
     proveedor_integracion: 'enable_banking',
     institution_id: clean(institution.name, 300),
-    requisition_id: clean(authorization.authorization_id, 200),
+    requisition_id: keepExistingAccess ? account.requisition_id : clean(authorization.authorization_id, 200),
     agreement_id: state,
     authorization_id: clean(authorization.authorization_id, 200),
     oauth_state: state,
-    fecha_consentimiento_expira: isoDate(expiry),
+    fecha_consentimiento_expira: account.provider_account_id ? account.fecha_consentimiento_expira : isoDate(expiry),
     ultimo_error_sync: null,
     activa: true,
   });
@@ -798,8 +845,10 @@ Deno.serve(async (request) => {
       const allAccounts = await base44.asServiceRole.entities.BankAccount.filter({ origen_datos: 'open_banking', activa: true }, 'fecha_ultima_sync', MAX_LIST);
       const eligibleAccounts = (allAccounts || [])
         .filter((account: any) => account.proveedor_integracion === 'enable_banking' && account.provider_account_id)
-        .filter((account: any) => ['conectado', 'error'].includes(account.estado_conexion))
-        .filter((account: any) => syncAgeMs(account) >= SCHEDULED_SYNC_MIN_AGE_MS);
+        .filter((account: any) => ['conectado', 'error'].includes(account.estado_conexion)
+          ? syncAgeMs(account) >= SCHEDULED_SYNC_MIN_AGE_MS
+          : (account.estado_conexion === 'pendiente' && completedAuthorization(account) && bankStateAgeMs(account) >= 120000)
+            || (account.estado_conexion === 'sincronizando' && bankStateAgeMs(account) >= 600000));
       const eligible = eligibleAccounts.slice(0, MAX_SCHEDULED_ACCOUNTS);
       const summary = { processed: 0, created: 0, updated: 0, failed: 0 };
       for (const account of eligible) {
@@ -945,8 +994,8 @@ Deno.serve(async (request) => {
         transaction.estado_conciliacion !== 'duplicada' && activeAccountIds.has(transaction.bank_account_id),
       );
       const safeAccounts = activeAccounts.map((account: any) => {
-        const { authorization_id: _authorizationId, oauth_state: _oauthState, session_id: _sessionId, ...safe } = account;
-        return safe;
+        const { authorization_id: _authorizationId, oauth_state: _oauthState, session_id: _sessionId, provider_identification_hash: _accountHash, ...safe } = account;
+        return { ...safe, autorizacion_completada: completedAuthorization(account) };
       });
       const booked = visibleTransactions.filter((transaction: any) => transaction.estado_proveedor !== 'pending');
       const connected = activeAccounts.filter((account: any) => account.estado_conexion === 'conectado');
@@ -1097,14 +1146,17 @@ Deno.serve(async (request) => {
     if (action === 'finalize') {
       const code = clean(body.code, 2000);
       const returnedState = clean(body.state, 200);
+      if (!code || !returnedState) return Response.json({ error: 'El banco no devolvió una autorización completa. Reintenta la conexión.' }, { status: 409 });
+      const bankAccounts = base44.asServiceRole.entities.BankAccount;
+      const findByState = () => bankAccounts.filter({
+        company_id: companyId, oauth_state: returnedState, proveedor_integracion: 'enable_banking',
+      }, '-created_date', 100);
       let placeholder = body.bank_account_id
         ? await ownedAccount(base44, companyId, body.bank_account_id)
         : null;
-      if (!placeholder && returnedState) {
-        const matches = await base44.asServiceRole.entities.BankAccount.filter({
-          company_id: companyId, agreement_id: returnedState, proveedor_integracion: 'enable_banking',
-        }, '-created_date', 10);
-        placeholder = (matches || [])[0] || null;
+      if (!placeholder) {
+        const matches = await findByState();
+        placeholder = matches?.[0] || null;
       }
       if (!placeholder) {
         return Response.json({ error: 'No se encontró la autorización bancaria pendiente. Reintenta la conexión.' }, { status: 404 });
@@ -1113,27 +1165,24 @@ Deno.serve(async (request) => {
         return Response.json({ error: 'Esta autorización pertenece al proveedor anterior. Vuelve a conectar el banco.' }, { status: 409 });
       }
       const expectedState = clean(placeholder.oauth_state || placeholder.agreement_id, 200);
-      if (!code) return Response.json({ error: 'Falta el código devuelto por el banco. Reintenta la conexión.' }, { status: 409 });
-      if (expectedState && returnedState !== expectedState) return Response.json({ error: 'La respuesta bancaria no supera la validación de seguridad.' }, { status: 403 });
+      if (returnedState !== expectedState) return Response.json({ error: 'La respuesta bancaria no coincide con la última autorización de esta cuenta.' }, { status: 403 });
       const authorizationId = clean(placeholder.authorization_id || placeholder.requisition_id, 200);
+      const getConsents = () => base44.asServiceRole.entities.BankConsent.filter({ company_id: companyId, requisition_id: authorizationId }, '-created_date', 20);
       const finalizedResponse = async (waitAttempts = 1) => {
-        let current = placeholder;
         for (let attempt = 0; attempt < waitAttempts; attempt += 1) {
-          if (attempt > 0) {
-            await sleep(250);
-            current = await base44.asServiceRole.entities.BankAccount.get(placeholder.id).catch(() => current);
-          }
-          const savedState = clean(current.oauth_state, 200);
-          const completedSessionId = clean(current.session_id || (current.provider_account_id ? current.requisition_id : ''), 200);
-          if (savedState && savedState === returnedState && current.provider_account_id && completedSessionId) {
-            let linked = await base44.asServiceRole.entities.BankAccount.filter({ company_id: companyId, session_id: completedSessionId }, '-created_date', 50);
-            if (!linked?.length) linked = await base44.asServiceRole.entities.BankAccount.filter({ company_id: companyId, requisition_id: completedSessionId }, '-created_date', 50);
+          if (attempt > 0) await sleep(250);
+          const linked = (await findByState() || []).filter((item: any) => completedAuthorization(item, returnedState));
+          const consents = linked.length ? await getConsents() : [];
+          if (linked.length && consents?.some((consent: any) =>
+            consent.estado === 'activo' && linked.some((item: any) => item.session_id === consent.agreement_id))) {
             return {
               ok: true,
               replayed: true,
-              session_status: current.estado_conexion === 'conectado' ? 'AUTHORIZED' : 'PROCESSING',
-              accounts: (linked?.length ? linked : [current]).map((item: any) => ({
-                id: item.id, created: 0, updated: 0, duplicates: 0, balance: Number(item.saldo_disponible || 0),
+              session_status: linked.every((item: any) => item.estado_conexion === 'conectado') ? 'AUTHORIZED' : 'PROCESSING',
+              accounts: linked.map((item: any) => ({
+                id: item.id, created: 0, updated: 0, duplicates: 0,
+                needs_sync: ['pendiente', 'error'].includes(item.estado_conexion),
+                sync_failed: ['requiere_renovacion', 'sincronizando'].includes(item.estado_conexion),
               })),
             };
           }
@@ -1142,21 +1191,67 @@ Deno.serve(async (request) => {
       };
       const alreadyFinalized = await finalizedResponse();
       if (alreadyFinalized) return Response.json(alreadyFinalized);
-      let session;
-      try {
-        session = await providerRequest('/sessions', token, { method: 'POST', body: JSON.stringify({ code }) });
-      } catch (error) {
-        if (/WRONG_SESSION_STATUS|Wrong session status/i.test(publicError(error))) {
-          const replay = await finalizedResponse(20);
-          if (replay) return Response.json(replay);
-        }
-        throw error;
+      const consents = await getConsents();
+      const pending = consents?.find((consent: any) => consent.estado === 'pendiente' && consent.agreement_id === returnedState);
+      if (!pending) {
+        return Response.json({ error: 'No se encontró el consentimiento pendiente. Reintenta la conexión desde Tesorería.' }, { status: 409 });
       }
-      const providerAccounts = Array.isArray(session?.accounts) ? session.accounts : [];
-      if (!providerAccounts.length) return Response.json({ error: 'El banco no devolvió ninguna cuenta autorizada.' }, { status: 409 });
+      if (pending.bank_account_id !== placeholder.id) {
+        placeholder = await ownedAccount(base44, companyId, pending.bank_account_id);
+        if (placeholder.oauth_state !== returnedState || placeholder.authorization_id !== authorizationId) {
+          return Response.json({ error: 'El consentimiento ya no corresponde a la autorización de esta cuenta.' }, { status: 409 });
+        }
+      }
+      let session;
+      const recoveredSessionId = clean(pending.token_referencia, 200);
+      const savedAt = clean(pending.exchange_saved_at, 40);
+      const proof = clean(pending.exchange_proof, 64);
+      const recovering = recoveredSessionId && savedAt && proof && await exchangeProof(companyId, returnedState, authorizationId, recoveredSessionId, savedAt, proof);
+      if (recovering) {
+        if (Date.now() - Date.parse(savedAt) < 8000) {
+          return Response.json({ error: 'Taxea todavía está guardando la autorización bancaria. Reintenta en unos segundos.' }, { status: 503 });
+        }
+        session = await recoverExchange(token, recoveredSessionId);
+      } else {
+        try {
+          session = await providerRequest('/sessions', token, { method: 'POST', body: JSON.stringify({ code }) });
+        } catch (error: any) {
+          if (error?.providerCode === 'WRONG_SESSION_STATUS') {
+            const replay = await finalizedResponse(20);
+            if (replay) return Response.json(replay);
+          }
+          throw error;
+        }
+      }
       const sessionId = clean(session.session_id, 200);
+      const seenUids = new Set<string>();
+      const providerAccounts = (Array.isArray(session?.accounts) ? session.accounts : []).filter((item: any) => {
+        const uid = clean(item?.uid, 200);
+        if (!uid || seenUids.has(uid)) return false;
+        seenUids.add(uid);
+        return true;
+      });
+      if (!sessionId || !providerAccounts.length) {
+        const message = 'La autorización terminó, pero Enable Banking no devolvió cuentas accesibles. Comprueba qué cuentas seleccionaste. Si sigue ocurriendo, el administrador debe revisar la habilitación de producción para cuentas de clientes.';
+        await bankAccounts.update(placeholder.id, {
+          estado_conexion: placeholder.estado_conexion === 'conectado' ? 'conectado' : placeholder.provider_account_id ? 'requiere_renovacion' : 'error',
+          ultimo_error_sync: message,
+        });
+        console.warn('[openBanking] session finalized without accessible accounts');
+        return Response.json({ error: message, code: 'no_accessible_accounts' }, { status: 409 });
+      }
+      if (!recovering) {
+        const exchangedAt = new Date().toISOString();
+        await base44.asServiceRole.entities.BankConsent.update(pending.id, {
+          token_referencia: sessionId,
+          exchange_saved_at: exchangedAt,
+          exchange_proof: await exchangeProof(companyId, returnedState, authorizationId, sessionId, exchangedAt),
+        });
+      }
       const expires = new Date(session?.access?.valid_until || Date.now() + REQUESTED_ACCESS_DAYS * 86400000);
-      const existingCompanyAccounts = await base44.asServiceRole.entities.BankAccount.filter({
+      const expiresOn = Number.isFinite(expires.getTime()) ? isoDate(expires) : isoDate(consentExpiry(null));
+      const sessionPsuType = clean(session?.psu_type, 20).toLowerCase();
+      const existingCompanyAccounts = await bankAccounts.filter({
         company_id: companyId, proveedor_integracion: 'enable_banking',
       }, '-created_date', MAX_LIST);
       const placeholderWasFresh = !clean(placeholder.provider_account_id, 200);
@@ -1165,52 +1260,34 @@ Deno.serve(async (request) => {
       for (let index = 0; index < providerAccounts.length; index += 1) {
         const providerItem = providerAccounts[index];
         const providerAccountId = clean(providerItem.uid, 200);
+        const accountHash = clean(providerItem.identification_hash, 1000);
+        const knownHashes = new Set([accountHash, ...(Array.isArray(providerItem.identification_hashes) ? providerItem.identification_hashes.map((hash: unknown) => clean(hash, 1000)) : [])].filter(Boolean));
         const iban = accountIban(providerItem);
-        const providerCurrency = clean(providerItem.currency, 8).toUpperCase() || 'EUR';
+        const providerCurrency = clean(providerItem.currency, 8).toUpperCase();
         let account = (existingCompanyAccounts || []).find((item: any) =>
           !usedAccountIds.has(item.id) && clean(item.provider_account_id, 200) === providerAccountId,
         ) || null;
+        if (!account && knownHashes.size) {
+          const matches = (existingCompanyAccounts || []).filter((item: any) =>
+            !usedAccountIds.has(item.id) && knownHashes.has(item.provider_identification_hash)
+            && (!providerCurrency || clean(item.moneda, 8).toUpperCase() === providerCurrency));
+          if (matches.length === 1) account = matches[0];
+        }
         if (!account && iban) {
-          account = (existingCompanyAccounts || []).find((item: any) =>
+          const matches = (existingCompanyAccounts || []).filter((item: any) =>
             !usedAccountIds.has(item.id)
-            && clean(item.iban, 80) === iban
-            && clean(item.moneda, 8).toUpperCase() === providerCurrency,
-          ) || null;
+            && clean(item.iban, 80).replace(/\s/g, '').toUpperCase() === iban
+            && (!providerCurrency || clean(item.moneda, 8).toUpperCase() === providerCurrency),
+          );
+          if (matches.length === 1) account = matches[0];
         }
-        if (!account && index === 0 && !usedAccountIds.has(placeholder.id)) account = placeholder;
-        if (!account) {
-          account = await base44.asServiceRole.entities.BankAccount.create({
-            company_id: companyId,
-            nombre_banco: clean(session?.aspsp?.name, 300) || placeholder.nombre_banco,
-            tipo_banco: placeholder.tipo_banco || 'tradicional',
-            proveedor: placeholder.proveedor || 'otro',
-            iban,
-            ultimos_4: iban.slice(-4),
-            titular: clean(providerItem.name, 300),
-            moneda: providerCurrency,
-            saldo_disponible: 0,
-            saldo_contable: 0,
-            estado_conexion: 'pendiente',
-            proveedor_integracion: 'enable_banking',
-            requisition_id: sessionId,
-            agreement_id: sessionId,
-            authorization_id: authorizationId,
-            session_id: sessionId,
-            oauth_state: returnedState,
-            institution_id: clean(session?.aspsp?.name, 300) || placeholder.institution_id,
-            provider_account_id: providerAccountId,
-            origen_datos: 'open_banking',
-            sync_desde: placeholder.sync_desde,
-            fecha_consentimiento_expira: isoDate(expires),
-            permisos_concedidos: placeholder.permisos_concedidos || ['saldos', 'datos de cuenta', 'movimientos'],
-          });
-        }
-        await base44.asServiceRole.entities.BankAccount.update(account.id, {
-          nombre_banco: clean(session?.aspsp?.name, 300) || account.nombre_banco,
-          iban: iban || account.iban || '',
-          ultimos_4: iban.slice(-4) || account.ultimos_4 || '',
-          titular: clean(providerItem.name, 300) || account.titular || '',
-          moneda: providerCurrency,
+        if (!account && placeholderWasFresh && !usedAccountIds.has(placeholder.id)) account = placeholder;
+        const binding = {
+          nombre_banco: clean(session?.aspsp?.name, 300) || account?.nombre_banco || placeholder.nombre_banco,
+          iban: iban || account?.iban || '',
+          ultimos_4: iban.slice(-4) || account?.ultimos_4 || '',
+          titular: clean(providerItem.name, 300) || account?.titular || '',
+          moneda: providerCurrency || account?.moneda || 'EUR',
           estado_conexion: 'pendiente',
           proveedor_integracion: 'enable_banking',
           requisition_id: sessionId,
@@ -1219,45 +1296,83 @@ Deno.serve(async (request) => {
           session_id: sessionId,
           oauth_state: returnedState,
           provider_account_id: providerAccountId,
-          fecha_consentimiento_expira: isoDate(expires),
+          provider_identification_hash: accountHash || account?.provider_identification_hash || undefined,
+          provider_psu_type: ['personal', 'business'].includes(sessionPsuType) ? sessionPsuType : account?.provider_psu_type || undefined,
+          fecha_consentimiento_expira: expiresOn,
+          ultimo_error_sync: null,
           activa: true,
-        });
+        };
+        if (!account) {
+          account = await bankAccounts.create({
+            ...binding,
+            company_id: companyId,
+            tipo_banco: placeholder.tipo_banco || 'tradicional',
+            proveedor: placeholder.proveedor || 'otro',
+            saldo_disponible: 0,
+            saldo_contable: 0,
+            institution_id: clean(session?.aspsp?.name, 300) || placeholder.institution_id,
+            origen_datos: 'open_banking',
+            sync_desde: placeholder.sync_desde,
+            permisos_concedidos: placeholder.permisos_concedidos || ['saldos', 'datos de cuenta', 'movimientos'],
+          });
+        } else {
+          await bankAccounts.update(account.id, binding);
+        }
         usedAccountIds.add(account.id);
-        if (!(existingCompanyAccounts || []).some((item: any) => item.id === account.id)) existingCompanyAccounts.push(account);
-        account = { ...account, provider_account_id: providerAccountId, requisition_id: sessionId, agreement_id: sessionId, authorization_id: authorizationId, session_id: sessionId, oauth_state: returnedState, proveedor_integracion: 'enable_banking' };
-        const result = await syncWithLog(base44, token, account, user, account.sync_desde);
-        accounts.push({ id: account.id, ...result });
-        if (index < providerAccounts.length - 1) await sleep(250);
+        accounts.push({ ...account, ...binding });
       }
       if (placeholderWasFresh && !usedAccountIds.has(placeholder.id)) {
-        await base44.asServiceRole.entities.BankAccount.update(placeholder.id, {
+        await bankAccounts.update(placeholder.id, {
           estado_conexion: 'desconectado',
           activa: false,
           notas: `${clean(placeholder.notas, 1200)}${placeholder.notas ? '\n' : ''}Registro provisional sustituido por una cuenta bancaria ya existente durante la autorización.`,
         });
-      }
-      const consents = await base44.asServiceRole.entities.BankConsent.filter({ company_id: companyId, requisition_id: authorizationId }, '-created_date', 20);
-      for (const consent of consents || []) {
-        await base44.asServiceRole.entities.BankConsent.update(consent.id, {
-          estado: 'activo',
-          token_referencia: sessionId,
-          agreement_id: sessionId,
-          fecha_expiracion: isoDate(expires),
-          nota_auditoria: `Consentimiento PSD2 activo. Autorizado por ${user.email}.`,
+      } else if (!usedAccountIds.has(placeholder.id)) {
+        await bankAccounts.update(placeholder.id, {
+          estado_conexion: placeholder.estado_conexion === 'conectado' ? 'conectado' : 'requiere_renovacion',
+          ultimo_error_sync: 'La cuenta original no se incluyó en la nueva autorización bancaria.',
         });
       }
-      const autoReconciliation = await autoReconcileCompany(base44, companyId, user.full_name || user.email || 'Usuario');
-      return Response.json({ ok: true, accounts, session_status: 'AUTHORIZED', auto_reconciliation: autoReconciliation });
+      await base44.asServiceRole.entities.BankConsent.update(pending.id, {
+        estado: 'activo',
+        token_referencia: sessionId,
+        agreement_id: sessionId,
+        fecha_expiracion: expiresOn,
+        exchange_proof: '',
+        nota_auditoria: `Consentimiento PSD2 activo. Autorizado por ${user.email}.`,
+      });
+      if (body.defer_sync === true) {
+        return Response.json({ ok: true, session_status: 'PROCESSING', accounts: accounts.map(account => ({ id: account.id, needs_sync: true })) });
+      }
+      const results = [];
+      for (const account of accounts) {
+        try {
+          const result = await syncWithLog(base44, token, account, user, account.sync_desde);
+          results.push({ id: account.id, ...result, sync_failed: false });
+        } catch {
+          results.push({ id: account.id, needs_sync: true, sync_failed: true });
+        }
+      }
+      const autoReconciliation = await autoReconcileCompany(base44, companyId, user.full_name || user.email || 'Usuario').catch(() => null);
+      return Response.json({ ok: true, accounts: results, session_status: results.some(item => item.sync_failed) ? 'PROCESSING' : 'AUTHORIZED', auto_reconciliation: autoReconciliation });
     }
 
     if (action === 'sync') {
       const account = await ownedAccount(base44, companyId, body.bank_account_id);
+      if (account.activa === false || ['requiere_renovacion', 'desconectado'].includes(account.estado_conexion)
+        || (account.estado_conexion === 'pendiente' && !completedAuthorization(account))) {
+        return Response.json({ error: 'Completa o renueva la autorización del banco antes de sincronizar.' }, { status: 409 });
+      }
+      if (account.estado_conexion === 'sincronizando' && bankStateAgeMs(account) < 600000) {
+        return Response.json({ error: 'Esta cuenta ya se está sincronizando. Espera a que termine la descarga.' }, { status: 409 });
+      }
       const ageMs = syncAgeMs(account);
-      if (!body.force && ageMs < MANUAL_SYNC_COOLDOWN_MS) {
+      if (!body.force && account.estado_conexion === 'conectado' && ageMs < MANUAL_SYNC_COOLDOWN_MS) {
         return Response.json({ ok: true, skipped: true, reason: 'recently_synced', created: 0, updated: 0, next_sync_at: new Date(Date.now() + (MANUAL_SYNC_COOLDOWN_MS - ageMs)).toISOString() });
       }
       const result = await syncWithLog(base44, token, account, user, account.sync_desde || `${new Date().getUTCFullYear()}-01-01`);
-      const autoReconciliation = await autoReconcileCompany(base44, companyId, user.full_name || user.email || 'Usuario');
+      const autoReconciliation = body.initial_sync === true ? null
+        : await autoReconcileCompany(base44, companyId, user.full_name || user.email || 'Usuario').catch(() => null);
       return Response.json({ ok: true, ...result, auto_reconciliation: autoReconciliation });
     }
 

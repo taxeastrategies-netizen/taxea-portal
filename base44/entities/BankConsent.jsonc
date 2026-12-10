@@ -64,6 +64,13 @@
     "token_referencia": {
       "type": "string"
     },
+    "exchange_proof": {
+      "type": "string"
+    },
+    "exchange_saved_at": {
+      "type": "string",
+      "format": "date-time"
+    },
     "requisition_id": {
       "type": "string"
     },

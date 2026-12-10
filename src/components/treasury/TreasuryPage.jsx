@@ -6,7 +6,7 @@ export default function TreasuryPage() {
   const company = ctx?.company || null;
   return (
     <div className="p-4 md:p-6 max-w-[1600px] mx-auto">
-      <TreasuryCenter company={company} />
+      <TreasuryCenter key={company?.id} company={company} />
     </div>
   );
 }

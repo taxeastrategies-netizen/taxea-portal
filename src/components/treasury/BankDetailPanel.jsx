@@ -69,7 +69,7 @@ export default function BankDetailPanel({ account, companyId, onClose, onRefresh
           {/* Content */}
           <div className="flex-1 overflow-y-auto p-5">
             {tab === 'sync' && (
-              <BankSyncPanel account={account} companyId={companyId} />
+              <BankSyncPanel account={account} companyId={companyId} onRefresh={onRefresh} />
             )}
 
             {tab === 'import' && (

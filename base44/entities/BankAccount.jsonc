@@ -111,6 +111,13 @@
     "provider_account_id": {
       "type": "string"
     },
+    "provider_identification_hash": {
+      "type": "string"
+    },
+    "provider_psu_type": {
+      "type": "string",
+      "enum": ["personal", "business"]
+    },
     "origen_datos": {
       "type": "string",
       "enum": [

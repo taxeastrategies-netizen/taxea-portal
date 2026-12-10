@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { base44 } from '@/api/base44Client';
 import { fetchCompanyFinancials } from '@/lib/financialDataService';
 import { motion } from 'framer-motion';
@@ -23,8 +23,33 @@ function readableBankError(error, fallback) {
 
 function finalizeAuthorizationOnce(key, payload) {
   if (!finalizationRequests.has(key)) {
-    const request = base44.functions.invoke('openBanking', payload);
+    const request = (async () => {
+      const response = await base44.functions.invoke('openBanking', payload);
+      const authorization = response?.data ?? response;
+      if (!authorization?.ok) throw new Error(authorization?.error || 'No se pudo completar la autorización bancaria.');
+      const accounts = [];
+      for (const account of authorization.accounts || []) {
+        if (!account.needs_sync) {
+          accounts.push(account);
+          continue;
+        }
+        try {
+          const response = await base44.functions.invoke('openBanking', {
+            action: 'sync', company_id: payload.company_id, bank_account_id: account.id, initial_sync: true,
+          });
+          const result = response?.data ?? response;
+          if (!result?.ok) throw new Error(result?.error);
+          accounts.push({ ...result, id: account.id });
+        } catch {
+          accounts.push({ id: account.id, sync_failed: true });
+        }
+      }
+      return accounts;
+    })();
     finalizationRequests.set(key, request);
+    request.catch(() => {
+      if (finalizationRequests.get(key) === request) finalizationRequests.delete(key);
+    });
     window.setTimeout(() => {
       if (finalizationRequests.get(key) === request) finalizationRequests.delete(key);
     }, 120000);
@@ -66,41 +91,60 @@ export default function TreasuryCenter({ company }) {
   const [reconTx, setReconTx] = useState(null);
   const [syncingBanks, setSyncingBanks] = useState(false);
   const [bankNotice, setBankNotice] = useState(null);
+  const [retryCallback, setRetryCallback] = useState(null);
+  const loadSequence = useRef(0);
 
   const companyId = company?.id;
 
   const loadData = async () => {
     if (!companyId) return;
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
-      const [bankResponse, evs, financialData, obls] = await Promise.all([
-        base44.functions.invoke('openBanking', { action: 'treasury_snapshot', company_id: companyId }),
+      const auxiliary = Promise.allSettled([
         base44.entities.TreasuryEvent.filter({ company_id: companyId }),
         fetchCompanyFinancials(companyId),
         base44.entities.TaxObligation.filter({ company_id: companyId }),
       ]);
+      const bankResponse = await base44.functions.invoke('openBanking', { action: 'treasury_snapshot', company_id: companyId });
+      if (sequence !== loadSequence.current) return;
       const bankData = bankResponse?.data ?? bankResponse;
       if (!bankData?.ok) throw new Error(bankData?.error || 'No se pudieron cargar los datos bancarios.');
       setAccounts(bankData.accounts || []);
       setTransactions(bankData.transactions || []);
-      setEvents(evs || []);
-      setInvoices(financialData.invoices);
-      setObligations(obls || []);
-    } catch (error) {
-      setBankNotice({ type: 'error', text: readableBankError(error, 'No se pudieron cargar los datos de tesorería.') });
-    } finally {
       setLoading(false);
+      const [evs, financialData, obls] = await auxiliary;
+      if (sequence !== loadSequence.current) return;
+      if (evs.status === 'fulfilled') setEvents(evs.value || []);
+      if (financialData.status === 'fulfilled') setInvoices(financialData.value.invoices);
+      if (obls.status === 'fulfilled') setObligations(obls.value || []);
+    } catch (error) {
+      if (sequence === loadSequence.current) setBankNotice({ type: 'error', text: readableBankError(error, 'No se pudieron cargar los datos de tesorería.') });
+    } finally {
+      if (sequence === loadSequence.current) setLoading(false);
     }
   };
 
-  useEffect(() => { loadData(); }, [companyId]);
+  useEffect(() => {
+    setAccounts([]);
+    setTransactions([]);
+    setEvents([]);
+    setInvoices([]);
+    setObligations([]);
+    setBankNotice(null);
+    setRetryCallback(null);
+    loadData();
+    return () => { loadSequence.current += 1; };
+  }, [companyId]);
 
   useEffect(() => {
     if (!companyId) return;
+    let lastEventAt;
     const handleMessage = async (message) => {
-      if (!message || message.company_id !== companyId) return;
-      if (message.type === 'connected') {
-        setBankNotice({ type: 'success', text: message.text || 'Banco conectado y datos actualizados.' });
+      if (!message || message.company_id !== companyId || message.emitted_at === lastEventAt) return;
+      lastEventAt = message.emitted_at;
+      if (message.type === 'connected' || message.type === 'sync_pending') {
+        setBankNotice({ type: message.type === 'connected' ? 'success' : 'error', text: message.text || 'Estado bancario actualizado.' });
         await loadData();
       } else if (message.type === 'error') {
         setBankNotice({ type: 'error', text: message.text || 'No se pudo completar la conexión bancaria.' });
@@ -130,42 +174,69 @@ export default function TreasuryCenter({ company }) {
     const accountId = params.get('bank_account_id');
     const code = params.get('code');
     const state = params.get('state');
-    if (!code || !state) return;
+    const bankError = params.get('error');
+    if (!code && !state && !bankError) return;
+    const clearReturn = () => {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('state') !== state || url.searchParams.get('code') !== code) return;
+      for (const key of ['code', 'state', 'bank_account_id', 'error', 'error_description']) url.searchParams.delete(key);
+      window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+    };
+    if (bankError || !code || !state) {
+      const text = bankError === 'access_denied'
+        ? 'La autorización se canceló o el banco la denegó. Puedes reintentarlo desde Tesorería.'
+        : 'El banco no devolvió una autorización completa. Reintenta la conexión desde Tesorería.';
+      setBankNotice({ type: 'error', text });
+      publishBankEvent({ type: 'error', company_id: companyId, text });
+      clearReturn();
+      return;
+    }
     let active = true;
     const requestKey = `${companyId}:${state}:${code}`;
-    setBankNotice({ type: 'loading', text: 'Finalizando autorización bancaria y descargando movimientos…' });
     const finalize = async () => {
+      if (active) {
+        setRetryCallback(null);
+        setBankNotice({ type: 'loading', text: 'Finalizando autorización bancaria y descargando movimientos…' });
+      }
       try {
-        const response = await finalizeAuthorizationOnce(requestKey, {
-          action: 'finalize', company_id: companyId, ...(accountId ? { bank_account_id: accountId } : {}), code, state,
+        const results = await finalizeAuthorizationOnce(requestKey, {
+          action: 'finalize', company_id: companyId, ...(accountId ? { bank_account_id: accountId } : {}), code, state, defer_sync: true,
         });
-        const payload = response?.data ?? response;
-        if (!payload?.ok) throw new Error(payload?.error || 'El banco todavía no ha completado la autorización.');
-        const count = (payload.accounts || []).reduce((sum, item) => sum + Number(item.created || 0), 0);
-        const text = payload.session_status === 'PROCESSING'
-          ? 'Autorización recibida. Taxea está terminando de sincronizar la cuenta.'
+        const count = results.reduce((sum, item) => sum + Number(item.created || 0), 0);
+        const failed = results.filter(item => item.sync_failed).length;
+        const text = failed
+          ? `Autorización guardada. ${failed} ${failed === 1 ? 'cuenta pendiente' : 'cuentas pendientes'} de actualizar. Usa «Sincronizar» para reintentar la descarga.`
           : `Banco conectado. ${count} movimientos nuevos incorporados sin duplicar los existentes.`;
-        publishBankEvent({ type: 'connected', company_id: companyId, text });
+        publishBankEvent({ type: failed ? 'sync_pending' : 'connected', company_id: companyId, text });
+        clearReturn();
         if (active) {
-          setBankNotice({ type: 'success', text });
+          setBankNotice({ type: failed ? 'error' : 'success', text });
           await loadData();
+        }
+        if (results.length > failed) {
+          await base44.functions.invoke('openBanking', { action: 'auto_reconcile', company_id: companyId }).catch(() => null);
+          if (active) loadData();
         }
         if (window.name === 'taxea_open_banking') window.setTimeout(() => window.close(), 1200);
       } catch (error) {
         const text = readableBankError(error, 'No se pudo finalizar la conexión bancaria.');
         publishBankEvent({ type: 'error', company_id: companyId, text });
-        if (active) setBankNotice({ type: 'error', text });
-      } finally {
-        const cleanUrl = `${window.location.pathname}${window.location.hash || ''}`;
-        window.history.replaceState({}, '', cleanUrl);
-      }
+        if (active) {
+          const status = Number(error?.response?.status || error?.status);
+          if (!status || status === 429 || status >= 500) setRetryCallback(() => finalize);
+          setBankNotice({ type: 'error', text });
+          await loadData();
+        }
+      } finally { clearReturn(); }
     };
     finalize();
     return () => { active = false; };
   }, [companyId]);
 
   const syncAllBanks = async () => {
-    const connected = accounts.filter(account => account.estado_conexion === 'conectado' && account.origen_datos === 'open_banking' && account.provider_account_id);
+    const connected = accounts.filter(account => account.origen_datos === 'open_banking' && account.provider_account_id
+      && (['conectado', 'error'].includes(account.estado_conexion)
+        || (account.estado_conexion === 'pendiente' && account.autorizacion_completada)));
     if (!connected.length || syncingBanks) {
       setBankNotice({ type: 'error', text: 'No hay cuentas Open Banking activas para sincronizar.' });
       return;
@@ -185,7 +256,7 @@ export default function TreasuryCenter({ company }) {
         reconciled += Number(payload.auto_reconciliation?.reconciled || 0);
         reconciledAmount += Number(payload.auto_reconciliation?.amount || 0);
       } catch (error) {
-        failures.push(`${account.nombre_banco}: ${error?.message || 'error'}`);
+        failures.push(`${account.nombre_banco}: ${readableBankError(error, 'No se pudo actualizar la cuenta.')}`);
       }
     }
     await loadData();
@@ -248,10 +319,11 @@ export default function TreasuryCenter({ company }) {
       </div>
 
       {bankNotice && (
-        <div className={cn("rounded-xl border px-4 py-3 text-sm",
+        <div role="status" className={cn("rounded-xl border px-4 py-3 text-sm",
           bankNotice.type === 'success' ? 'border-emerald-200 bg-emerald-50 text-emerald-700' :
           bankNotice.type === 'error' ? 'border-red-200 bg-red-50 text-red-700' : 'border-blue-200 bg-blue-50 text-blue-700')}>
           {bankNotice.text}
+          {retryCallback && <button type="button" className="ml-3 font-semibold underline" onClick={retryCallback}>Reintentar finalización</button>}
         </div>
       )}
 
