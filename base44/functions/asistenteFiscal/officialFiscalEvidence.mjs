@@ -373,13 +373,13 @@ async function fetchEvidence(url, format, fetchImpl, milliseconds, diagnostic) {
     const xml = format === 'xml';
     const response = await fetchImpl(url, {
       method: 'GET',
-      redirect: 'error',
-      credentials: 'omit',
+      redirect: 'manual',
       headers: { Accept: xml ? 'application/xml' : 'text/html, application/xhtml+xml' },
       signal: controller.signal,
     });
     if (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599) diagnostic(`http_${response.status}`);
-    if (response.redirected || (response.url && (xml ? response.url : normalizeOfficialFiscalSource(response.url)?.url) !== url)) {
+    if ((response.status >= 300 && response.status < 400) || response.redirected ||
+        (response.url && (xml ? response.url : normalizeOfficialFiscalSource(response.url)?.url) !== url)) {
       diagnostic('redirect_or_url_mismatch');
       return '';
     }
@@ -389,7 +389,17 @@ async function fetchEvidence(url, format, fetchImpl, milliseconds, diagnostic) {
   };
   try {
     return await Promise.race([request().catch((error) => {
-      if (!controller.signal.aborted) diagnostic(error?.name === 'TypeError' ? 'fetch_type_error' : 'fetch_error');
+      if (!controller.signal.aborted) {
+        const detail = String(error?.message || '') + ' ' + String(error?.cause?.message || '');
+        const code = /certificate|tls|issuer|ssl/i.test(detail) ? 'fetch_tls'
+          : /redirect/i.test(detail) ? 'fetch_redirect'
+          : /dns|resolve|ENOTFOUND/i.test(detail) ? 'fetch_dns'
+          : /not allowed|denied|blocked|forbidden|permission/i.test(detail) ? 'fetch_policy'
+          : /illegal invocation|invalid receiver|invalid argument|invalid url/i.test(detail) ? 'fetch_invalid_request'
+          : /network|connect|tcp|sending request|socket/i.test(detail) ? 'fetch_network'
+          : error?.name === 'TypeError' ? 'fetch_type_error' : 'fetch_error';
+        diagnostic(code);
+      }
       return '';
     }), deadline]);
   } finally {

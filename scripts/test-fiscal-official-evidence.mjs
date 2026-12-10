@@ -76,8 +76,8 @@ test('checks visible literal text and quotes the official page, not model casing
     { nombre: 'AEAT · Artículo 20', url: aeat, tipo: 'ayuda_oficial', extracto: excerpt },
   ]);
   for (const { options } of calls) {
-    assert.equal(options.redirect, 'error');
-    assert.equal(options.credentials, 'omit');
+    assert.equal(options.redirect, 'manual');
+    assert.equal(options.credentials, undefined);
     assert.ok(options.signal instanceof AbortSignal);
   }
 });
@@ -212,7 +212,7 @@ test('prefers BOE public XML and takes one effective version without editorial n
     fetchImpl: async (url, options) => {
       contacted.push(url);
       assert.equal(options.headers.Accept, 'application/xml');
-      assert.equal(options.redirect, 'error');
+      assert.equal(options.redirect, 'manual');
       return xmlBlock('a1',
         version('20200101', '20200101', `<p>${old}</p>`)
         + version('20240101', '20240101', `<p>${current}</p><blockquote><p>${old}</p></blockquote>`)

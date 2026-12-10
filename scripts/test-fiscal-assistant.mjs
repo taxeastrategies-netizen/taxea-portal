@@ -56,7 +56,7 @@ const qaBase44 = {
 
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, opts) => {
-  assert.equal(opts.redirect, 'error');
+  assert.equal(opts.redirect, 'manual');
   if (url !== source.url) return new Response(null, { status: 404 });
   officialFetchCount++;
   return new Response(`<html><body><main>${source.extracto}</main></body></html>`, { headers: { 'Content-Type': 'text/html' } });
