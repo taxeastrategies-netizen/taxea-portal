@@ -14,6 +14,9 @@ const cases = [
   ['¿Cuáles son los requisitos de la deducción por eficiencia energética de vivienda en IRPF?', {}, /BOE-A-2006-20764#da-4$/, /certificado|eficiencia energ[eé]tica/i],
   ['¿Qué contiene una factura simplificada?', {}, /BOE-A-2012-14696#a4$/, /factura simplificada/i],
   ['¿Qué deducción hay por I+D en Sociedades?', {}, /BOE-A-2014-12328#a35$/, /investigaci[oó]n/i],
+  ['¿Cuándo se presenta el modelo 303 de IVA?', {}, /plazo-presentacion-modelo-303\.html$/, /abril|enero/i],
+  ['¿Qué diferencia hay entre IVA e IGIC en Canarias?', {}, /5-impuesto-sobre-valor-anadido\.html$/, /canari[oa]s?|peninsul/i],
+  ['¿Qué debe contener una factura correcta?', {}, /BOE-A-2012-14696#a6$/, /numeraci[oó]n|expedici[oó]n/i],
 ];
 
 for (const [question, profile, expected] of cases) {

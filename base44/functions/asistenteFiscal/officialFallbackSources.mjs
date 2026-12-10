@@ -97,6 +97,16 @@ export function fiscalFallbackCandidates(question, { currentYear = new Date().ge
   const regional = regionalDeductions(text, { year, currentYear, regionCode, regionName, tax });
   if (regional.length) return regional;
 
+  if (/\biva\b/.test(text) && /\bigic\b/.test(text) && /diferenc|compar|territor|canarias/.test(text)) return [
+    historical ? currentLaw(iva, 3, 'España Canarias excluidos armonización volumen negocios') :
+      source(manuals + '/folleto-actividades-economicas/5-impuesto-sobre-valor-anadido.html',
+        'ámbito impuesto peninsular islas baleares excluyen archipiélago canario ceuta melilla'),
+    currentLaw(igic, 3, 'Impuesto General Indirecto Canario Islas Canarias ámbito espacial mar territorial'),
+  ];
+  if (!historical && /\bmodelo\s+303\b/.test(text) && /cuando|plazo|presenta|venci/.test(text)) return [
+    source(aeat + '/iva/presentar-declaracion-iva-modelo-303/plazo-presentacion-modelo-303.html',
+      'autoliquidaciones trimestrales cuarto trimestre presentar abril julio octubre enero día hábil plazo'),
+  ];
   if (/\brepep\b|regimen especial (?:del )?pequeno empresario/.test(text)) {
     if (year && year < 2026) return [];
     const guide = source(canaryRegime, 'REPEP exentas operaciones IGIC franquicia volumen empresario persona física');
@@ -114,7 +124,7 @@ export function fiscalFallbackCandidates(question, { currentYear = new Date().ge
       currentLaw(invoices, 4, 'factura simplificada importe euros expedición operación'),
       currentLaw(invoices, 7, 'contenido factura simplificada destinatario identificación numeración fecha IVA'),
     ];
-    if (/\b(?:contenido|numeracion|serie|requisitos|datos obligatorios)\b/.test(text)) return [
+    if (/\b(?:contenido|contener|numeracion|serie|requisitos|datos obligatorios)\b/.test(text)) return [
       currentLaw(invoices, 6, 'contenido factura numeración series fecha expedición identificación expedidor destinatario domicilio'),
     ];
   }
