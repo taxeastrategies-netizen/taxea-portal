@@ -184,7 +184,9 @@ Deno.serve(async req => {
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'Consulta no válida.' }, 400);
     if (body.action && !['ask', 'request_review'].includes(body.action)) return json({ error: 'Acción no válida.' }, 400);
-    await requireCompany(actor, body.company_id);
+    await requireCompany(actor, body.company_id, {
+      fromDetector: body.context === 'detector_fiscal' && body.action !== 'request_review',
+    });
     const dateTime = new Date().toISOString();
     if (body.action === 'request_review') return await changeReviewState(actor, body, dateTime);
     if (typeof body.pregunta !== 'string' || !body.pregunta.trim()) return json({ error: 'Escribe una pregunta.' }, 400);

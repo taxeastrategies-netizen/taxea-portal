@@ -3,7 +3,6 @@ import { getFiscalDetector } from '../base44/functions/fiscalOperations/detector
 import { inferAddress, deriveDetectorProfile } from '../base44/functions/fiscalOperations/detectorFiscal/profile.mjs';
 import { irpfCatalogue } from '../base44/functions/fiscalOperations/detectorFiscal/irpfCatalogue.mjs';
 import { isCatalogue } from '../base44/functions/fiscalOperations/detectorFiscal/isCatalogue.mjs';
-import { readPublishedAnnualGuide } from '../base44/functions/fiscalOperations/detectorFiscal/liveAnnual.mjs';
 import { handleClientDossier } from '../base44/functions/fiscalOperations/clientDossier.mjs';
 import { exactProvisionEvidence, supplementalStatutes } from '../base44/functions/asistenteFiscal/answerPolicy.mjs';
 
@@ -28,7 +27,7 @@ const outsider = { id: 'qa-other', email: 'other@example.invalid', role: 'user',
 const company = { id: 'qa-company', direccion_fiscal: 'Calle del Ejemplo, 38002 Santa Cruz de Tenerife', owner_email: owner.email, regimen_fiscal: 'autonomo' };
 const fixture = { company_id: company.id, active: true, profileStatus: 'validado_asesor', entityType: 'autonomo',
   subjectToIRPF: true, mainTerritory: 'canarias', effectiveFrom: '2024-01-01' };
-const emptyAnnual = async () => ({ items: [], manuals: [] });
+const emptyAnnual = async () => ({ items: [], manuals: [], publication: 'pending' });
 let calls = [];
 
 function service({ account = owner, companyData = company, profiles = [fixture], models = [] } = {}) {
@@ -125,31 +124,49 @@ assert.equal((await detector({ year: 2027 })).status, 400);
 assert.deepEqual(calls, []);
 
 const official = 'https://sede.agenciatributaria.gob.es';
-const linkPrefix = '/Sede/ayuda/manuales-videos-folletos/manuales-practicos/';
-const requests = [];
-const discovered = await readPublishedAnnualGuide({ tax: 'IRPF', year: 2027, region: '05', regionalSlug: 'comunidad-autonoma-canarias',
-  fetchImpl: async (target, options) => {
-    requests.push(target);
-    assert.equal(options.redirect, 'manual');
-    assert.ok(target.startsWith(official));
-    const body = target.includes('deducciones-autonomicas.html')
-      ? `<a href="${linkPrefix}irpf-2027-deducciones-autonomicas/comunidad-autonoma-canarias/medida.html">Por inversiones para familias</a>
-        <a href="${linkPrefix}irpf-2027-deducciones-autonomicas/comunidad-autonoma-andalucia/medida.html">Otra comunidad</a>`
-      : `<a href="${linkPrefix}irpf-2027/c16-deducciones-generales-cuota/medida.html">Deducción oficial de prueba</a>
-        <a href="${linkPrefix}irpf-2026/c16-deducciones-generales-cuota/otra.html">Deducción de otro ejercicio</a>
-        <a href="https://invalid.example${linkPrefix}irpf-2027/c16-deducciones-generales-cuota/medida.html">Deducción ajena</a>`;
-    return new Response(body, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
-  } });
-assert.equal(requests.length, 2);
-assert.equal(discovered.items.length, 2);
-assert.equal(discovered.items[0].exercise, 2027);
-assert.ok(discovered.items.every(row => row.url.startsWith(official)));
-assert.equal(discovered.items.find(row => row.scope === 'autonomica')?.region, '05');
-const nextYear = await detector({ date: '2028-07-01', discover: async () => discovered });
+const testAnnual = (year, tax) => ({
+  publication: 'published',
+  manuals: [{ name: 'Manual de prueba', url: official + '/Sede/manuales-practicos.html' }],
+  items: [
+    { id: 'test-state-' + year, exercise: year, tax, scope: 'estatal', title: 'Deducción oficial de prueba', url: official + '/Sede/manuales-practicos.html' },
+    { id: 'test-canarias-' + year, exercise: year, tax, scope: 'autonomica', region: '05', title: 'Medida territorial de prueba', url: official + '/Sede/manuales-practicos.html' },
+    { id: 'test-andalucia-' + year, exercise: year, tax, scope: 'autonomica', region: '01', title: 'Medida de otro territorio', url: official + '/Sede/manuales-practicos.html' },
+  ],
+});
+const nextYear = await detector({ date: '2028-07-01', discover: async ({ year, tax }) => year === 2027 ? testAnnual(year, tax) : emptyAnnual() });
 assert.equal(nextYear.data.year, 2027);
 assert.equal(nextYear.data.coverage.status, 'reference');
 assert.equal(nextYear.data.items.length, 2);
 assert.equal((await detector({ date: '2027-01-01' })).data.year, 2025);
+
+let publishedIRPF = false;
+let publishedIS = false;
+const index = async ({ year, tax }) => {
+  if (year !== 2026 || !(tax === 'IRPF' ? publishedIRPF : publishedIS)) return emptyAnnual();
+  return tax === 'IRPF' ? testAnnual(year, tax) : { ...testAnnual(year, tax), items: [] };
+};
+const before2026 = await detector({ discover: index });
+assert.equal(before2026.data.year, 2025);
+assert.equal(before2026.data.watchAnnual, true);
+publishedIRPF = true;
+const afterRenta = await detector({ discover: index });
+assert.equal(afterRenta.data.year, 2026);
+assert.equal(afterRenta.data.coverage.publication, 'published');
+assert.equal(afterRenta.data.items.length, 5);
+assert.ok(afterRenta.data.items.every(row => row.id.includes('2026')));
+assert.equal((await detector({ discover: index, year: 2025 })).data.watchAnnual, false);
+assert.equal((await detector({ companyData: isCompany, profiles: [isProfile], discover: index })).data.year, 2025);
+publishedIS = true;
+const afterSociedades = await detector({ companyData: isCompany, profiles: [isProfile], discover: index });
+assert.equal(afterSociedades.data.year, 2026);
+assert.equal(afterSociedades.data.coverage.publication, 'published');
+assert.ok(afterSociedades.data.coverage.manuals.some(row => row.name === 'Manual de prueba'));
+const later = await detector({ date: '2028-01-01', discover: index });
+assert.equal(later.data.year, 2026);
+assert.equal(later.data.coverage.publication, 'published');
+const outage = await detector({ year: 2026, discover: async () => { throw new Error('red'); } });
+assert.equal(outage.data.coverage.status, 'unavailable');
+assert.equal(outage.data.items.length, 3);
 
 const authorization = async (_svc, user, companyId, row) => {
   assert.equal(companyId, company.id);

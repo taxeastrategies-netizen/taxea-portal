@@ -1,6 +1,6 @@
 import { PublicDomainError } from './publicServiceError.mjs';
 
-const isSuspended = data => data?.is_deleted === true ||
+const isSuspended = data => data?.is_deleted === true || data?.isPortalActive === false ||
   ['eliminado', 'bloqueado', 'suspendido'].includes(String(data?.status || '').trim().toLowerCase()) ||
   ['disabled', 'deleted', 'blocked', 'suspended'].includes(String(data?.accountAccessStatus || '').trim().toLowerCase());
 const emailKey = value => String(value || '').trim().toLowerCase();
@@ -13,15 +13,27 @@ export async function fiscalActor(base44) {
   return { user, admin: ['admin', 'super_admin'].includes(user.role), entities: base44.asServiceRole.entities };
 }
 
-export async function requireCompany(actor, companyId) {
+async function hasPersistedCompanyAssignment(actor, companyId) {
+  if (actor.user.role !== 'user' || typeof actor.entities.User?.get !== 'function') return false;
+  const stored = await actor.entities.User.get(actor.user.id).catch(() => null);
+  if (stored?.id !== actor.user.id || (stored.role && stored.role !== 'user') ||
+      !emailKey(stored.email) || emailKey(stored.email) !== emailKey(actor.user.email) ||
+      [stored, stored.data].some(isSuspended)) return false;
+  return (stored.data?.company_id || stored.company_id) === companyId;
+}
+
+export async function requireCompany(actor, companyId, { fromDetector = false } = {}) {
   if (!validId(companyId)) throw new PublicDomainError('Selecciona una empresa.', 400);
   const company = await actor.entities.Company.get(companyId).catch(() => null);
-  const email = emailKey(actor.user.email);
-  const authorized = Array.isArray(company?.usuarios_autorizados) ? company.usuarios_autorizados : [];
-  const member = email && (email === emailKey(company?.owner_email) || authorized.some(value => email === emailKey(value)));
-  if (!company || (!actor.admin && (!member || company.activa === false))) {
+  if (!company || (company.activa === false && (fromDetector || !actor.admin))) {
     throw new PublicDomainError('Empresa no disponible.', 404);
   }
+  if (actor.admin) return;
+  const email = emailKey(actor.user.email);
+  const authorized = Array.isArray(company.usuarios_autorizados) ? company.usuarios_autorizados : [];
+  const member = email && (email === emailKey(company.owner_email) || authorized.some(value => email === emailKey(value)));
+  if (member || (fromDetector && company.id === companyId && await hasPersistedCompanyAssignment(actor, companyId))) return;
+  throw new PublicDomainError('Empresa no disponible.', 404);
 }
 
 export async function recordForActor(actor, consultationId, companyId) {

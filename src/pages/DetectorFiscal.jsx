@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { useOutletContext } from 'react-router-dom';
+import { Link, useOutletContext } from 'react-router-dom';
 import { AlertCircle, ChevronDown, ExternalLink, FileText, Landmark, LoaderCircle, MapPin, Search, Sparkles } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
 import MensajeChat from '@/components/asistente/MensajeChat';
@@ -8,8 +8,10 @@ import NoCompanyState from '@/components/ui/NoCompanyState';
 import PageHeader from '@/components/ui/PageHeader';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { hasPlatformAdminRole } from '@/lib/taxModuleAccess.mjs';
 
 const PAGE_SIZE = 24;
+const ANNUAL_REFRESH_MS = 10 * 60_000;
 const SCOPES = [
   { value: 'all', label: 'Todas' },
   { value: 'estatal', label: 'Estatal' },
@@ -26,6 +28,7 @@ const TERRITORY_LABELS = {
 const COVERAGE_LABELS = {
   verified: 'Catálogo contrastado',
   pending: 'Pendiente de documentación del ejercicio',
+  unavailable: 'Comprobación de la AEAT pendiente',
   reference: 'Fuentes de referencia',
 };
 const OFFICIAL_DOMAINS = [
@@ -112,7 +115,9 @@ function Coverage({ coverage }) {
   const manuals = Array.isArray(coverage.manuals) ? coverage.manuals.filter(manual => manual?.name && officialUrl(manual.url)) : [];
   return (
     <aside className="rounded-xl border border-border bg-muted/40 px-4 py-3" aria-label="Cobertura del catálogo">
-      <p className="text-sm font-semibold text-foreground">{COVERAGE_LABELS[coverage.status] || 'Cobertura del catálogo'}</p>
+      <p className="text-sm font-semibold text-foreground">
+        {coverage.publication === 'published' ? 'Manual oficial disponible' : COVERAGE_LABELS[coverage.status] || 'Cobertura del catálogo'}
+      </p>
       {coverage.description && <p className="mt-1 text-sm leading-relaxed text-muted-foreground">{coverage.description}</p>}
       {manuals.length > 0 && (
         <ul className="mt-2 flex flex-wrap gap-x-5 gap-y-2">
@@ -139,6 +144,7 @@ function OpportunityGuidance({ item, companyId, profile, year }) {
       const pregunta = `En ${TAX_LABELS[profile.tax]}${location}, ejercicio ${year}, ¿qué requisitos y justificantes se revisan para la medida «${item.title.slice(0, 280)}»? Es una consulta general.${lawReference(item)} Cita la fuente oficial y distingue los datos que conviene comprobar en un caso particular.`;
       const response = await base44.functions.invoke('asistenteFiscal', {
         pregunta,
+        context: 'detector_fiscal',
         company_id: companyId,
         historial: [],
         sesion_id: crypto.randomUUID(),
@@ -283,6 +289,8 @@ function CompanyDetector({ companyId, userId }) {
     staleTime: 30_000,
     gcTime: 0,
     retry: false,
+    refetchInterval: query => query.state.data?.watchAnnual ? ANNUAL_REFRESH_MS : false,
+    refetchIntervalInBackground: false,
     placeholderData: previous => previous,
     queryFn: async () => {
       const response = await base44.functions.invoke('fiscalOperations', {
@@ -338,6 +346,17 @@ export default function DetectorFiscal() {
   const companyId = company?.id;
   const userId = user?.id;
 
+  if (!loadingCompany && !companyId && hasPlatformAdminRole(user?.role)) {
+    return (
+      <div className="mx-auto w-full max-w-6xl">
+        <PageHeader title="Detector Fiscal" subtitle="Explora deducciones y bonificaciones según tu impuesto, territorio y ejercicio." />
+        <div className="rounded-xl border border-border bg-card p-5">
+          <p className="mb-4 text-sm text-muted-foreground">Entra en la empresa desde la Bandeja del asesor para consultar su catálogo fiscal.</p>
+          <Button asChild><Link to="/tax-accounting/asesoria">Seleccionar empresa</Link></Button>
+        </div>
+      </div>
+    );
+  }
   if (!loadingCompany && !companyId) return <NoCompanyState pageName="Detector Fiscal" />;
   return (
     <div className="mx-auto w-full max-w-6xl">

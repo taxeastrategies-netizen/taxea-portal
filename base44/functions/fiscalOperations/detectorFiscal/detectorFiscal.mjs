@@ -94,16 +94,24 @@ async function buildYear(profile, year, discover) {
   }
   const current = year === 2026 ? tax === 'IRPF' ? irpfCatalogueUpdates : isCatalogueUpdates : [];
   const annual = await discover({ tax, year, region, regionalSlug: tax === 'IRPF' ? regionalSlugs.get(region) : null })
-    .catch(() => ({ items: [], manuals: [] }));
-  const available = annual.items.length > 0;
+    .catch(() => ({ items: [], manuals: [], publication: 'unavailable' }));
+  const withItems = annual.items.some(item => item.exercise === year && item.tax === tax);
+  const publication = annual.publication ?? (withItems ? 'published' : 'pending');
+  const available = publication === 'published';
   const manuals = [...annual.manuals, officialIndexes[tax], ...(year === 2026 ? [updates[tax]] : [])];
+  const description = available
+    ? withItems
+      ? 'Selección del manual oficial del ejercicio. Consulta la guía para comprobar los requisitos y el resto de medidas.'
+      : 'El manual oficial del ejercicio ya está disponible. Puedes abrirlo desde aquí y consultar las novedades contrastadas mientras se incorporan las fichas.'
+    : publication === 'unavailable'
+      ? 'El índice oficial de la AEAT no está accesible en este momento. Se mantienen las novedades ya contrastadas.'
+      : 'La AEAT todavía no lista el manual de este ejercicio. De momento puedes consultar las novedades contrastadas.';
   return {
     items: filterCatalog([...current, ...annual.items], profile, year), published: available,
     coverage: {
-      status: available ? 'reference' : 'pending',
-      description: available
-        ? 'Selección del índice oficial del ejercicio. Consulta la guía para comprobar los requisitos y el resto de medidas.'
-        : 'Mostramos las novedades del ejercicio que se han podido contrastar. El catálogo anual se incorpora cuando Hacienda publica la guía correspondiente.',
+      status: available ? 'reference' : publication === 'unavailable' ? 'unavailable' : 'pending',
+      publication,
+      description,
       manuals: manuals.filter((entry, index) => manuals.findIndex(candidate => candidate.url === entry.url) === index),
     },
   };
@@ -126,19 +134,27 @@ export async function getFiscalDetector({ svc, company, year, today, discover = 
   let derived = resolveProfile(yearToShow);
   let result = await buildYear(derived, yearToShow, discover);
   if (selected === null && yearToShow > publishedYear && !result.published) {
-    yearToShow = publishedYear;
-    derived = resolveProfile(yearToShow);
-    result = await buildYear(derived, yearToShow, discover);
+    for (const previous of [publishedYear + 1, publishedYear].filter(candidate => candidate < yearToShow)) {
+      yearToShow = previous;
+      derived = resolveProfile(previous);
+      result = await buildYear(derived, yearToShow, discover);
+      if (result.published) break;
+    }
   }
-  if (selected === null && !derived.tax && yearToShow < currentYear) {
+  if (selected === null && yearToShow < currentYear) {
     const currentProfile = resolveProfile(currentYear);
     if (currentProfile.tax) {
-      yearToShow = currentYear;
-      derived = currentProfile;
-      result = await buildYear(derived, yearToShow, discover);
+      const currentResult = await buildYear(currentProfile, currentYear, discover);
+      if (currentResult.published || !derived.tax) {
+        yearToShow = currentYear;
+        derived = currentProfile;
+        result = currentResult;
+      }
     }
   }
   const { tax, regionName, territoryStatus, classification, warnings } = derived;
   return receipt({ ok: true, companyId, year: yearToShow, years, profile: { tax, regionName, territoryStatus, classification, warnings },
-    items: result.items, coverage: result.coverage });
+    items: result.items, coverage: result.coverage,
+    watchAnnual: (selected === null || selected > publishedYear) && Boolean(tax && !derived.isForal && !derived.foreign),
+  });
 }
