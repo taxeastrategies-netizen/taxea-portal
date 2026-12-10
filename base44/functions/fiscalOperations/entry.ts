@@ -734,7 +734,7 @@ Deno.serve(async (req) => {
     const companyId = clean(body.companyId || user.data?.company_id || user.company_id);
     if (!companyId) return Response.json({ error: 'companyId es obligatorio.' }, { status: 400 });
     let svc = base44.asServiceRole;
-    if (['client_dossier','client_dossier_note','client_dossier_save_note'].includes(action)) {
+    if (['client_dossier','client_dossier_note','client_dossier_save_note','detector_fiscal'].includes(action)) {
       return await handleClientDossier({ req, svc, user, companyId, action, body, authorize });
     }
     const company = await svc.entities.Company.get(companyId).catch(() => null);

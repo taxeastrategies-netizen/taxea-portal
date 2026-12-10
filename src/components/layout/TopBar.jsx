@@ -22,6 +22,7 @@ const BREADCRUMBS = {
   '/tax-accounting/lector-ingresos': ['Fiscalidad y Contabilidad', 'OCR facturas emitidas'],
   '/tax-accounting/obligaciones': ['Fiscalidad y Contabilidad', 'Obligaciones Fiscales'],
   '/tax-accounting/asistente': ['Fiscalidad y Contabilidad', 'Asistente Fiscal IA'],
+  '/tax-accounting/detector-fiscal': ['Fiscalidad y Contabilidad', 'Detector Fiscal'],
   '/tax-accounting/impuestos': ['Fiscalidad y Contabilidad', 'Modelos tributarios'],
   '/tax-accounting/contabilidad': ['Fiscalidad y Contabilidad', 'Contabilidad'],
   '/tax-accounting': ['Fiscalidad y Contabilidad', 'Dashboard'],

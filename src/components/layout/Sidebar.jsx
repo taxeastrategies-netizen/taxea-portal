@@ -35,6 +35,7 @@ const TAX_MODULES = [
   { id: 'lector-ingresos', label: 'OCR facturas emitidas', icon: ScanText, path: '/tax-accounting/lector-ingresos' },
   { id: 'obligaciones', label: 'Calendario y obligaciones', icon: Calendar, path: '/tax-accounting/obligaciones' },
   { id: 'asistente', label: 'Asistente Fiscal IA', icon: Sparkles, path: '/tax-accounting/asistente' },
+  { id: 'detector-fiscal', label: 'Detector Fiscal', icon: Target, path: '/tax-accounting/detector-fiscal' },
   { id: 'impuestos', label: 'Modelos tributarios', icon: FileCheck, path: '/tax-accounting/impuestos' },
   { id: 'contabilidad', label: 'Contabilidad', icon: BookOpen, path: '/tax-accounting/contabilidad' },
   { id: 'registro-mercantil', label: 'Registro Mercantil', icon: Building2, path: '/tax-accounting/registro-mercantil' },

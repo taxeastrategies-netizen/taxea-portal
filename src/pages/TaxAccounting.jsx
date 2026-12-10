@@ -14,6 +14,7 @@ const LectorGastos = lazy(() => import('./LectorGastos'));
 const LectorIngresos = lazy(() => import('./LectorIngresos'));
 const ObligacionesFiscales = lazy(() => import('./ObligacionesFiscales'));
 const AsistenteFiscal = lazy(() => import('./AsistenteFiscal'));
+const DetectorFiscal = lazy(() => import('./DetectorFiscal'));
 const Notificaciones = lazy(() => import('./Notificaciones'));
 const Timeline = lazy(() => import('./Timeline'));
 const LaborOcr = lazy(() => import('./LaborOcr'));
@@ -51,6 +52,7 @@ export default function TaxAccounting() {
     case 'ocr-ingresos-revision': return <LectorIngresos reviewPage />;
     case 'obligaciones': return <ObligacionesFiscales />;
     case 'asistente': return <AsistenteFiscal />;
+    case 'detector-fiscal': return <DetectorFiscal />;
     case 'notificaciones': return <Notificaciones />;
     case 'timeline': return <Timeline />;
     case 'labor-ocr': return <LaborOcr />;

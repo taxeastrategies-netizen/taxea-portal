@@ -1,3 +1,5 @@
+import { getFiscalDetector } from './detectorFiscal/detectorFiscal.mjs';
+
 const text = (value, limit = 250) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const normalize = value => text(value).toLowerCase();
 const label = (labels, value) => Object.hasOwn(labels, normalize(value)) ? labels[normalize(value)] : '';
@@ -117,7 +119,7 @@ export async function handleClientDossier({ req, svc, user, companyId, action, b
   if (!user?.id) return respond('No autenticado.', 401);
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(companyId)) return respond('Empresa no válida.', 400);
   const isAdmin = administrativeRoles.has(normalize(user.role));
-  if (action !== 'client_dossier' && !isAdmin) return respond('Solo el administrador puede editar anotaciones de la ficha.', 403);
+  if (!['client_dossier', 'detector_fiscal'].includes(action) && !isAdmin) return respond('Solo el administrador puede editar anotaciones de la ficha.', 403);
   if (disabled(user)) return respond('Acceso al portal no disponible.', 403);
 
   const storedUser = await svc.entities.User.get(user.id).catch(error => {
@@ -133,6 +135,7 @@ export async function handleClientDossier({ req, svc, user, companyId, action, b
   });
   if (!company || company.id !== companyId || company.activa === false) return respond('Empresa no disponible.', 403);
   await authorize(svc, user, companyId, company);
+  if (action === 'detector_fiscal') return await getFiscalDetector({ svc, company, year: body.year, today });
 
   const notes = svc.entities.ClientDossierNote;
   if (action === 'client_dossier') {
