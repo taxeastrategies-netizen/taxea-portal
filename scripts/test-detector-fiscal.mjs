@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { getFiscalDetector } from '../base44/functions/fiscalOperations/detectorFiscal/detectorFiscal.mjs';
 import { inferAddress, deriveDetectorProfile } from '../base44/functions/fiscalOperations/detectorFiscal/profile.mjs';
+import { MUNICIPALITIES } from '../base44/shared/fiscalDetector/municipalities.mjs';
 import { irpfCatalogue } from '../base44/functions/fiscalOperations/detectorFiscal/irpfCatalogue.mjs';
 import { isCatalogue } from '../base44/functions/fiscalOperations/detectorFiscal/isCatalogue.mjs';
 import { handleClientDossier } from '../base44/functions/fiscalOperations/clientDossier.mjs';
@@ -53,6 +54,21 @@ assert.equal(inferAddress('Calle de prueba, Pamplona').region, '15');
 assert.equal(inferAddress('28001 Las Palmas, Las Palmas').conflict, true);
 assert.equal(inferAddress('Calle Madrid 12').region, null);
 assert.equal(inferAddress('48001 Bilbao, San Sebastián').conflict, true);
+assert.equal(Object.values(MUNICIPALITIES).flat().length, 8132);
+for (const [address, region] of [
+  ['Avenida de la Feria 18 Adeje Tenerife', '05'],
+  ['C/ Mayor, CP: 35500 Arrecife España', '05'],
+  ['Calle Inventada, San Cristóbal de La Laguna', '05'],
+  ['Calle inventada, Alcalá de Henares', '13'],
+  ['Calle inventada, Palma del Río Córdoba', '01'],
+  ['Carretera de prueba 12 Cornellà de Llobregat Barcelona España', '09'],
+  ['Camino de prueba 4 Camariñas', '12'],
+  ['Plaza del Ejemplo 8 Alcúdia', '04'],
+  ['Localidad de Durango, Vizcaya', '16'],
+]) assert.equal(inferAddress(address).region, region, address);
+assert.equal(inferAddress('Calle Barcelona').region, null);
+assert.equal(inferAddress('Calle de prueba, Toledo 28001').conflict, true);
+assert.deepEqual(inferAddress('Calle de prueba, Castejón'), { region: null, province: null, conflict: true });
 
 const irpf = await detector();
 assert.equal(irpf.data.year, 2025);
@@ -99,20 +115,45 @@ assert.equal(contradiction.regionName, null);
 
 const current = await detector({ year: 2026 });
 assert.equal(current.data.coverage.status, 'pending');
-assert.equal(current.data.items.length, 3);
+assert.equal(current.data.items.length, 6);
 assert.ok(current.data.items.every(item => item.id.includes('2026')));
+assert.deepEqual(current.data.items.filter(item => item.scope === 'autonomica').map(row => new URL(row.url).hash),
+  ['#a15', '#a12', '#a1-5']);
+assert.equal(current.data.coverage.territorialReference.year, 2025);
+assert.equal(current.data.coverage.territorialReference.items.length, 27);
+assert.ok(current.data.coverage.territorialReference.items.every(row => row.status === 'review' && row.id.startsWith('IRPF-2025-05-')));
+for (const [code, postal] of Object.entries({
+  '01': '41001', '02': '50001', '03': '33001', '04': '07001', '05': '38001', '06': '39001', '07': '47001',
+  '08': '45001', '09': '08001', '10': '46001', '11': '10001', '12': '15001', '13': '28001', '14': '30001', '17': '26001',
+})) {
+  const c = { ...company, direccion_fiscal: 'CP ' + postal };
+  const result = await detector({ companyData: c, profiles: [{ ...fixture, mainTerritory: code === '05' ? 'canarias' : 'peninsula_baleares' }], year: 2026 });
+  assert.ok(result.data.coverage.territorialReference.items.length > 0);
+  assert.ok(result.data.coverage.territorialReference.items.every(row => row.id.includes('-2025-' + code + '-')));
+  assert.ok(result.data.coverage.manuals.some(row => /Normativa autonómica/.test(row.name) && new URL(row.url).hostname === 'www.boe.es'));
+}
+const declaredRegion = await detector({ companyData: { ...company, direccion_fiscal: '' }, profiles: [
+  { ...fixture, profileStatus: 'pendiente_revision' },
+], year: 2026 });
+assert.equal(declaredRegion.data.profile.regionName, 'Canarias');
+assert.equal(declaredRegion.data.profile.territoryStatus, 'declared');
 const newProfile = { companyData: { ...company, regimen_fiscal: undefined },
   profiles: [{ ...fixture, effectiveFrom: '2026-01-01' }] };
 const newCompany = await detector(newProfile);
 assert.equal(newCompany.data.year, 2026);
 assert.equal(newCompany.data.profile.tax, 'IRPF');
-assert.equal(newCompany.data.items.length, 3);
+assert.equal(newCompany.data.items.length, 6);
 const priorToRegistration = await detector({ ...newProfile, year: 2025 });
-assert.equal(priorToRegistration.data.profile.tax, null);
-assert.deepEqual(priorToRegistration.data.items, []);
+assert.equal(priorToRegistration.data.profile.tax, 'IRPF');
+assert.equal(priorToRegistration.data.profile.classification, 'declared');
+assert.ok(priorToRegistration.data.items.some(item => item.scope === 'autonomica'));
+assert.ok(priorToRegistration.data.items.every(item => item.status === 'review'));
 const isCurrent = await detector({ companyData: isCompany, profiles: [isProfile], year: 2026 });
 assert.ok(isCurrent.data.items.every(item => item.id.includes('2026')));
 assert.ok(isCurrent.data.items.length > 0);
+assert.deepEqual(isCurrent.data.items.filter(item => item.scope === 'autonomica').map(row => new URL(row.url).hash),
+  ['#a27', '#a26', '#a42']);
+assert.ok(isCurrent.data.coverage.territorialReference.items.every(item => item.id.startsWith('is-2025-')));
 const noTax = await detector({ companyData: { ...company, regimen_fiscal: 'comunidad_bienes' },
   profiles: [{ ...fixture, entityType: 'comunidad_bienes', subjectToIRPF: false }] });
 assert.equal(noTax.data.profile.tax, null);
@@ -153,6 +194,7 @@ const afterRenta = await detector({ discover: index });
 assert.equal(afterRenta.data.year, 2026);
 assert.equal(afterRenta.data.coverage.publication, 'published');
 assert.equal(afterRenta.data.items.length, 5);
+assert.equal(afterRenta.data.coverage.territorialReference, null);
 assert.ok(afterRenta.data.items.every(row => row.id.includes('2026')));
 assert.equal((await detector({ discover: index, year: 2025 })).data.watchAnnual, false);
 assert.equal((await detector({ companyData: isCompany, profiles: [isProfile], discover: index })).data.year, 2025);
@@ -166,7 +208,7 @@ assert.equal(later.data.year, 2026);
 assert.equal(later.data.coverage.publication, 'published');
 const outage = await detector({ year: 2026, discover: async () => { throw new Error('red'); } });
 assert.equal(outage.data.coverage.status, 'unavailable');
-assert.equal(outage.data.items.length, 3);
+assert.equal(outage.data.items.length, 6);
 
 const authorization = async (_svc, user, companyId, row) => {
   assert.equal(companyId, company.id);

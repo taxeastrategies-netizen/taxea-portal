@@ -3,13 +3,14 @@ import { PublicDomainError, publicServiceFailure } from './publicServiceError.mj
 import { fiscalActor, recordForActor, requireCompany, validId } from './assistantAccess.mjs';
 import { trustedKnowledge } from './knowledgePolicy.mjs';
 import { verifyOfficialFiscalSources } from './officialFiscalEvidence.mjs';
+import { fiscalFallbackCandidates } from './officialFallbackSources.mjs';
+import { deriveDetectorProfile } from '../../shared/fiscalDetector/profile.mjs';
 import {
   answerSchema, buildAnswerPrompt, buildSearchPrompt, detectTax, exactProvisionEvidence, finalAnswer,
-  needsAdvisor, readProviderJson, REVIEW_MODEL, safeQuestion, sourceSchema, supplementalStatutes, WEB_MODEL,
+  needsAdvisor, partialOrientation, readProviderJson, REVIEW_MODEL, safeQuestion, sourceSchema, supplementalStatutes, WEB_MODEL,
 } from './answerPolicy.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
-const sourcesMissing = 'No he podido contrastar esta consulta con documentación oficial suficiente. Puedes concretar el territorio, el ejercicio y el régimen, o solicitar una revisión a Taxea.';
 const advisorText = 'Esta consulta requiere revisar las circunstancias del caso. Para que Taxea pueda valorar la aplicación, indica el territorio, el ejercicio y el trámite o la operación de que se trata.';
 const normalizeText = value => String(value || '').trim().toLowerCase().replace(/\s+/g, ' ').replace(/[?¿]+/g, '');
 
@@ -111,23 +112,47 @@ async function callModel(base44, actor, companyId, prompt, schema, model, dateTi
   }
 }
 
-async function webAnswer(base44, actor, companyId, question, prior, dateTime, needsReview) {
+async function fiscalTerritory(actor, company, companyId, question, date) {
+  if (!company.id || !/auton[oó]mic|bonifica|deducc|deducir|mi (?:comunidad|regi[oó]n)|territorial/i.test(question)) return {};
+  const profiles = await actor.entities.FiscalProfile?.filter({ company_id: companyId, active: true }, '-effectiveFrom', 30).catch(() => []);
+  const currentYear = Number(date.slice(0, 4));
+  const years = [...new Set(question.match(/\b20\d{2}\b/g) || [])].map(Number);
+  const year = years.length === 1 && years[0] <= currentYear ? years[0] : currentYear;
+  const profile = deriveDetectorProfile({ company, profiles: profiles || [], year, today: date });
+  return profile.regionName ? { regionName: profile.regionName, regionCode: profile.region, tax: profile.tax } : {};
+}
+
+async function webAnswer(base44, actor, companyId, question, prior, dateTime, needsReview, sourceUrl, territory) {
   const date = dateTime.slice(0, 10);
-  const evidence = await callModel(base44, actor, companyId, buildSearchPrompt(question, prior, date), sourceSchema, WEB_MODEL, dateTime);
-  const candidates = Array.isArray(evidence?.fuentes_usadas) ? evidence.fuentes_usadas.slice(0, 5) : [];
-  const statutes = supplementalStatutes([question, ...prior].join(' '));
+  const statutes = supplementalStatutes(question);
+  const officialFallbacks = fiscalFallbackCandidates(question, { currentYear: Number(date.slice(0, 4)), ...territory });
+  const hinted = typeof sourceUrl === 'string' && sourceUrl.length <= 640 ? [{ url: sourceUrl }] : [];
+  const exactStatutes = statutes.filter(statute => statute.url.includes('#'));
   const checks = {};
-  const sources = await verifyOfficialFiscalSources(
-    [...candidates.slice(0, 5 - statutes.length), ...statutes, ...candidates.slice(5 - statutes.length)],
-    {
-      question: [question, ...prior].join(' '),
-      onDiagnostic: code => {
-        if (typeof code === 'string' && /^[a-z0-9_]{1,48}$/.test(code)) checks[code] = (checks[code] || 0) + 1;
-      },
-    },
-  );
+  const recordDiagnostic = code => {
+    if (typeof code === 'string' && /^[a-z0-9_]{1,48}$/.test(code)) checks[code] = (checks[code] || 0) + 1;
+  };
+  let sources = officialFallbacks.length || hinted.length || exactStatutes.length
+    ? await verifyOfficialFiscalSources([...hinted, ...exactStatutes], { question, officialFallbacks, onDiagnostic: recordDiagnostic })
+    : [];
+  let searchCandidateCount = 0;
+  if (!sources.length) {
+    const evidence = await callModel(base44, actor, companyId, buildSearchPrompt(question, prior, date, territory.regionName), sourceSchema, WEB_MODEL, dateTime);
+    const candidates = Array.isArray(evidence?.fuentes_usadas) ? evidence.fuentes_usadas.slice(0, 5) : [];
+    searchCandidateCount = candidates.length;
+    sources = await verifyOfficialFiscalSources([...exactStatutes, ...candidates, ...statutes], {
+      question, onDiagnostic: recordDiagnostic,
+    });
+  }
+  const missing = [
+    !/\b20\d{2}\b/.test(question) && 'ejercicio fiscal',
+    !territory.regionName && !/canarias|ceuta|melilla|pen[ií]nsula|baleares|navarra|pa[ií]s vasco|madrid|catalu[nñ]|galicia/i.test(question) && 'territorio',
+    detectTax(question) === 'general' && 'impuesto o trámite concreto',
+  ].filter(Boolean);
   const fallback = {
-    respuesta: sourcesMissing,
+    respuesta: missing.length
+      ? 'Para localizar la norma aplicable, indica ' + missing.join(', ') + '. Puedes pedir a Taxea que revise la consulta.'
+      : 'No he encontrado un documento oficial que resuelva la consulta con los datos indicados. Si conoces el modelo, artículo o régimen, añádelo para acotar la búsqueda.',
     nivel_riesgo: needsReview ? 'rojo' : 'amarillo',
     nivel_confianza: 'baja',
     fuente: 'ia_generada',
@@ -137,12 +162,12 @@ async function webAnswer(base44, actor, companyId, question, prior, dateTime, ne
   };
   if (!sources.length) {
     console.info('taxea_fiscal_evidence_missing', {
-      searchCandidates: candidates.length, knownCandidates: statutes.length, checks,
+      searchCandidates: searchCandidateCount, knownCandidates: officialFallbacks.length + exactStatutes.length, checks,
     });
     return fallback;
   }
   const draft = await callModel(
-    base44, actor, companyId, buildAnswerPrompt(question, prior, date, sources, needsReview),
+    base44, actor, companyId, buildAnswerPrompt(question, prior, date, sources, needsReview, territory.regionName),
     answerSchema, REVIEW_MODEL, new Date().toISOString(),
   ).catch(error => {
     if (error instanceof PublicDomainError && error.status === 429) return null;
@@ -150,15 +175,14 @@ async function webAnswer(base44, actor, companyId, question, prior, dateTime, ne
   });
   const reply = finalAnswer(draft);
   if (!reply) {
-    const provision = exactProvisionEvidence(question, sources);
-    if (provision) {
+    const citation = exactProvisionEvidence(question, sources) || sources.find(source => source.curated) || sources[0];
+    const partial = partialOrientation(citation);
+    if (partial) {
       return {
         ...fallback,
-        respuesta: 'He comprobado la disposición oficial. Este extracto recoge parte de los requisitos:\n\n' +
-          provision.extracto +
-          '\n\nConsulta el texto completo para comprobar los demás requisitos y pide a Taxea que valore su aplicación a tu caso.',
+        respuesta: partial,
         estado_evidencia: 'verificada',
-        fuentes_usadas: [{ nombre: provision.nombre, url: provision.url, tipo: provision.tipo }],
+        fuentes_usadas: [{ nombre: citation.nombre, url: citation.url, tipo: citation.tipo }],
       };
     }
     console.info('taxea_fiscal_answer_unconfirmed', { verifiedSources: sources.length });
@@ -167,7 +191,7 @@ async function webAnswer(base44, actor, companyId, question, prior, dateTime, ne
   const review = needsReview || draft.derivar_asesor !== false;
   return {
     ...fallback,
-    respuesta: review ? advisorText : reply,
+    respuesta: needsReview ? (partialOrientation(sources[0]) || advisorText) : reply,
     nivel_riesgo: review ? 'rojo' : 'verde',
     nivel_confianza: review ? 'baja' : 'media',
     derivar_asesor: review,
@@ -184,7 +208,7 @@ Deno.serve(async req => {
     const body = await req.json().catch(() => null);
     if (!body || typeof body !== 'object' || Array.isArray(body)) return json({ error: 'Consulta no válida.' }, 400);
     if (body.action && !['ask', 'request_review'].includes(body.action)) return json({ error: 'Acción no válida.' }, 400);
-    await requireCompany(actor, body.company_id, {
+    const company = await requireCompany(actor, body.company_id, {
       fromDetector: body.context === 'detector_fiscal' && body.action !== 'request_review',
     });
     const dateTime = new Date().toISOString();
@@ -215,7 +239,9 @@ Deno.serve(async req => {
     const internal = !review && !timeSensitive && !prior.length
       ? await internalAnswer(actor, question, Date.parse(dateTime))
       : null;
-    const result = internal || await webAnswer(base44, actor, body.company_id, question, prior, dateTime, review);
+    const sourceUrl = body.context === 'detector_fiscal' ? body.source_url : undefined;
+    const territory = internal ? {} : await fiscalTerritory(actor, company, body.company_id, question, date);
+    const result = internal || await webAnswer(base44, actor, body.company_id, question, prior, dateTime, review, sourceUrl, territory);
     const response = {
       ...result,
       fecha_consulta: date,

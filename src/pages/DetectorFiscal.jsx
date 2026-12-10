@@ -22,6 +22,7 @@ const TAX_LABELS = { IRPF: 'IRPF', IS: 'Impuesto sobre Sociedades' };
 const TERRITORY_LABELS = {
   confirmed: 'Territorio confirmado',
   inferred: 'Según el domicilio fiscal disponible',
+  declared: 'Según el territorio declarado en el perfil',
   missing: 'Territorio por confirmar',
   conflict: 'Territorio por revisar',
 };
@@ -145,6 +146,7 @@ function OpportunityGuidance({ item, companyId, profile, year }) {
       const response = await base44.functions.invoke('asistenteFiscal', {
         pregunta,
         context: 'detector_fiscal',
+        source_url: officialUrl(item.url),
         company_id: companyId,
         historial: [],
         sesion_id: crypto.randomUUID(),
@@ -230,7 +232,7 @@ function searchKey(value) {
   return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
 }
 
-function Opportunities({ companyId, data }) {
+function Opportunities({ companyId, data, territorialReference = false }) {
   const [scope, setScope] = useState('all');
   const [search, setSearch] = useState('');
   const [limit, setLimit] = useState(PAGE_SIZE);
@@ -243,9 +245,9 @@ function Opportunities({ companyId, data }) {
   }) : inScope;
 
   return (
-    <section aria-label="Deducciones y bonificaciones" className="space-y-3">
+    <section aria-label={territorialReference ? 'Medidas territoriales de referencia' : 'Deducciones y bonificaciones'} className="space-y-3">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-        <fieldset className="min-w-0">
+        {!territorialReference && <fieldset className="min-w-0">
           <legend className="mb-1.5 text-xs font-medium text-muted-foreground">Ámbito de la medida</legend>
           <div className="flex flex-wrap gap-1.5">
             {SCOPES.map(({ value, label }) => (
@@ -256,7 +258,7 @@ function Opportunities({ companyId, data }) {
               </Button>
             ))}
           </div>
-        </fieldset>
+        </fieldset>}
         <div className="relative w-full sm:max-w-xs">
           <Search aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
           <Input aria-label="Buscar medidas fiscales" type="search" value={search} placeholder="Buscar deducciones o bonificaciones"
@@ -277,6 +279,22 @@ function Opportunities({ companyId, data }) {
         <Button type="button" variant="outline" onClick={() => setLimit(prev => prev + PAGE_SIZE)}>Ver más medidas</Button>
       )}
     </section>
+  );
+}
+
+function TerritorialReference({ companyId, profile, coverage }) {
+  const reference = coverage.territorialReference;
+  if (!Number.isInteger(reference?.year) || !Array.isArray(reference.items) || !reference.items.length) return null;
+  return (
+    <details className="rounded-xl border border-border bg-muted/40 p-4">
+      <summary className="cursor-pointer rounded-sm text-sm font-semibold text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary">
+        {profile.tax === 'IS' ? 'Incentivos territoriales' : 'Deducciones autonómicas'} de {profile.regionName} · Guía {reference.year}
+      </summary>
+      <p className="my-3 text-sm text-muted-foreground">
+        Referencia del último manual disponible para tu territorio. Comprueba los requisitos y la vigencia para el ejercicio que estás consultando.
+      </p>
+      <Opportunities companyId={companyId} data={{ ...reference, profile }} territorialReference />
+    </details>
   );
 }
 
@@ -328,6 +346,7 @@ function CompanyDetector({ companyId, userId }) {
         <div className="space-y-4 sm:space-y-5">
           <div><FiscalProfile profile={meta.profile} year={meta.year} /></div>
           <Coverage coverage={meta.coverage} />
+          <TerritorialReference key={meta.year} companyId={companyId} profile={meta.profile} coverage={meta.coverage} />
           <Opportunities key={meta.year} companyId={companyId} data={meta} />
           <p className="text-xs leading-relaxed text-muted-foreground">Las medidas son orientativas. Confirma los requisitos con Taxea antes de aplicarlas.</p>
         </div>

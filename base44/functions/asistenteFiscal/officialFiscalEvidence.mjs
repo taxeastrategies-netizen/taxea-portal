@@ -6,8 +6,11 @@ const XML_TIMEOUT_MS = 2000;
 const MAX_PASSAGE_LENGTH = 300;
 const MAX_PASSAGES = 2;
 const MAX_SECTION_LENGTH = 12_000;
-const BOE_SECTION = /^(?:a[1-9]\d{0,3}|(?:da|dt|df)-[1-9]\d{0,3})$/;
-const BOE_SECTION_BOUNDARY = /^(?:a[1-9]\d{0,3}(?:bis|ter|quater|quinquies|sexies)?|(?:da|dt|df)(?:-[1-9]\d{0,3})?)$/i;
+const BOE_ARTICLE = /^a[1-9]\d{0,3}(?:bis|ter|quater|quinquies|sexies|-[1-9]\d{0,2})?$/;
+const BOE_PROVISION = /^(?:da|dt|df)-[1-9]\d{0,3}$/;
+const BOE_ID = /^(?:BOE-A|BOC-j|BOCM-m|BOA-d|BOCT-c|BOCL-h)-\d{4}-\d{1,8}$/i;
+const BOE_PREFIXES = ['BOE-A', 'BOC-j', 'BOCM-m', 'BOA-d', 'BOCT-c', 'BOCL-h'];
+const ATC_REPEP_PATH = '/tributos/atc/w/regimen-especial-peque%C3%B1o-empresario-o-profesional-repep';
 const BOE_PROVISION_LABELS = {
   da: 'disposición adicional',
   dt: 'disposición transitoria',
@@ -52,19 +55,25 @@ export function normalizeOfficialFiscalSource(value) {
   let url;
   try { url = new URL(rawUrl); } catch { return null; }
   const { hostname, pathname } = url;
+  if (hostname === 'www3.gobiernodecanarias.org' &&
+      pathname.toLowerCase() === ATC_REPEP_PATH.toLowerCase()) {
+    return { url: url.origin + ATC_REPEP_PATH, tipo: AYUDA };
+  }
   if (!Object.hasOwn(authority, hostname) || !/^\/[a-z\d/._-]*$/i.test(pathname) || pathname.includes('//')) return null;
 
   switch (hostname) {
     case 'www.boe.es':
     case 'boe.es': {
       if (!/^\/(?:buscar\/(?:act|doc)\.php|diario_boe\/txt\.php)$/i.test(pathname)) return null;
-      const id = identifier(url, 'id', /^BOE-A-\d{4}-\d{1,8}$/i)?.toUpperCase();
+      const rawId = identifier(url, 'id', BOE_ID);
+      const prefix = BOE_PREFIXES.find(value => rawId?.toLowerCase().startsWith(value.toLowerCase() + '-'));
+      const id = prefix ? prefix + rawId.slice(prefix.length) : null;
       const fecha = identifier(url, 'p', /^\d{8}$/);
       return id ? documentUrl(url, NORMATIVA, id, { id, ...(fecha ? { p: fecha } : {}) }) : null;
     }
 
     case 'sede.agenciatributaria.gob.es':
-      return /^\/Sede\/(?:(?:es_es|ca_es|eu_es|gl_es|va_es|en_gb)\/)?(?:ayuda|manuales|iva|irpf|impuesto-sobre-sociedades|impuesto-renta-no-residentes|impuestos-especiales-medioambientales|declaraciones-informativas|todos-tramites|procedimientoini|censos-nif-domicilio-fiscal|normativa-criterios-interpretativos)\/(?:[a-z\d_-]+\/)*[a-z\d_-]+\.html$/i.test(pathname)
+      return /^\/Sede\/(?:(?:es_es|ca_es|eu_es|gl_es|va_es|en_gb)\/)?(?:ayuda|manuales|iva|irpf|impuesto-sobre-sociedades|impuesto-renta-no-residentes|impuestos-especiales-medioambientales|impuestos-tasas|declaraciones-informativas|todos-tramites|procedimientoini|vivienda-otros-inmuebles|censos-nif-domicilio-fiscal|normativa-criterios-interpretativos)\/(?:[a-z\d_-]+\/)*[a-z\d_-]+\.s?html$/i.test(pathname)
         ? documentUrl(url, AYUDA)
         : null;
 
@@ -165,13 +174,14 @@ function boeSectionId(source, parsed) {
   const url = new URL(parsed.url);
   if (!['www.boe.es', 'boe.es'].includes(url.hostname) || url.pathname !== '/buscar/act.php') return '';
   const anchor = new URL(source.url).hash.slice(1);
-  if (BOE_SECTION.test(anchor)) return anchor;
+  if (BOE_ARTICLE.test(anchor) || BOE_PROVISION.test(anchor)) return anchor;
   if (/^(?:a\d|(?:da|dt|df)-)/i.test(anchor)) return null;
   const explicit = typeof source.section === 'number' || typeof source.section === 'string' ? String(source.section) : '';
   return /^[1-9]\d{0,3}$/.test(explicit) ? `a${explicit}` : '';
 }
 
 function boeSectionLabel(sectionId) {
+  if (/^a\d+-/.test(sectionId)) return 'precepto';
   if (sectionId.startsWith('a')) return `art. ${sectionId.slice(1)}`;
   return BOE_PROVISION_LABELS[sectionId.slice(0, 2)];
 }
@@ -188,7 +198,7 @@ function boeSection(html, sectionId) {
       continue;
     }
     if (tag.index - start >= MAX_SECTION_LENGTH) break;
-    if (BOE_SECTION_BOUNDARY.test(value || '')) {
+    if (BOE_ARTICLE.test(value || '') || BOE_PROVISION.test(value || '') || /^(?:da|dt|df)$/.test(value || '')) {
       return html.slice(start, tag.index);
     }
     if (name.toLowerCase() === 'div' && /(?:^|\s)class\s*=\s*(?:"[^"]*\bbloque\b[^"]*"|'[^']*\bbloque\b[^']*'|bloque\b)/i.test(attrs)) {
@@ -435,7 +445,11 @@ async function verifyCandidate(candidate, fetchImpl, questionTerms, diagnostic) 
   const visible = visibleText(scoped);
   const text = cleanText(visible);
   const exact = candidate.extracto && literalExcerpt(text, candidate.extracto);
-  const extracto = exact || questionPassages(visible, questionTerms, candidate.extracto, Boolean(candidate.sectionId));
+  const exactTopic = !questionTerms.size ||
+    (exact && [...topicTerms(exact)].filter(term => questionTerms.has(term)).length >= Math.min(questionTerms.size, 2));
+  const curatedExcerpt = candidate.trustedTerms && questionPassages(visible, candidate.trustedTerms, candidate.question, true);
+  const extracto = curatedExcerpt || (exactTopic && exact) ||
+    questionPassages(visible, questionTerms, candidate.extracto, Boolean(candidate.sectionId));
   if (!extracto) {
     diagnostic('excerpt_missing');
     return null;
@@ -448,14 +462,21 @@ async function verifyCandidate(candidate, fetchImpl, questionTerms, diagnostic) 
     url: candidate.sectionId ? `${candidate.url}#${candidate.sectionId}` : candidate.url,
     tipo: candidate.tipo,
     extracto,
+    ...(curatedExcerpt ? { curated: true } : {}),
   };
 }
 
-export async function verifyOfficialFiscalSources(sources, { fetchImpl = (...args) => globalThis.fetch(...args), question, onDiagnostic } = {}) {
+export async function verifyOfficialFiscalSources(sources, {
+  fetchImpl = (...args) => globalThis.fetch(...args), question, onDiagnostic, officialFallbacks = [],
+} = {}) {
   if (!Array.isArray(sources) || typeof fetchImpl !== 'function') return [];
   const questionTerms = typeof question === 'string' ? topicTerms(question.slice(0, 4000)) : new Set();
   const candidates = new Map();
-  for (const source of sources.slice(0, MAX_SOURCES)) {
+  const prioritized = [
+    ...(Array.isArray(officialFallbacks) ? officialFallbacks.slice(0, 3).map(source => ({ source, trusted: true })) : []),
+    ...sources.slice(0, MAX_SOURCES).map(source => ({ source, trusted: false })),
+  ];
+  for (const { source, trusted } of prioritized) {
     const parsed = normalizeOfficialFiscalSource(source?.url);
     if (!parsed) continue;
     const sectionId = boeSectionId(source, parsed);
@@ -464,9 +485,11 @@ export async function verifyOfficialFiscalSources(sources, { fetchImpl = (...arg
     if (candidates.has(key)) continue;
     const supplied = typeof source.extracto === 'string' && source.extracto.length <= 300 ? cleanText(source.extracto) : '';
     const extracto = supplied.length >= 35 && supplied.length <= 150 && !/[<>\p{Cc}]/u.test(supplied) ? supplied : '';
-    if (!extracto && questionTerms.size < 2) continue;
+    const trustedTerms = trusted && typeof source.topicTerms === 'string' ? topicTerms(source.topicTerms.slice(0, 250)) : null;
+    if (!extracto && questionTerms.size < 2 && !trustedTerms?.size) continue;
     const referencia = typeof source.referencia === 'string' && source.referencia.length <= 90 ? cleanText(source.referencia) : '';
-    candidates.set(key, { ...parsed, referencia, extracto, sectionId });
+    candidates.set(key, { ...parsed, referencia, extracto, sectionId, trustedTerms, question: typeof question === 'string' ? question.slice(0, 4000) : '' });
+    if (candidates.size === MAX_SOURCES) break;
   }
   const diagnostic = (code) => {
     try { onDiagnostic?.(code); } catch { /* Observability cannot interrupt verification. */ }

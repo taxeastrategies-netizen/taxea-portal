@@ -2,6 +2,7 @@ import { deriveDetectorProfile } from './profile.mjs';
 import { irpfCatalogue, irpfCatalogueUpdates, irpfCoverage, irpfForalSources } from './irpfCatalogue.mjs';
 import { isCatalogue, isCatalogueUpdates, isCatalogueMetadata, isForalSources } from './isCatalogue.mjs';
 import { readPublishedAnnualGuide } from './liveAnnual.mjs';
+import { regionalIRPFLaw, verifiedRegionalMeasures } from './regionalReference.mjs';
 
 const publishedYear = 2025;
 const aeat = 'https://sede.agenciatributaria.gob.es/Sede';
@@ -76,6 +77,16 @@ function filterCatalog(rows, profile, year) {
   }).map(row => sanitizedItem(row, profile));
 }
 
+function territorialReference(profile, snapshot) {
+  if (!profile.region) return null;
+  const rows = snapshot.filter(row => row.scope === 'autonomica' && row.region === profile.region);
+  if (rows.length === 0) return null;
+  return {
+    year: publishedYear,
+    items: filterCatalog(rows, profile, publishedYear).map(item => ({ ...item, status: 'review' })),
+  };
+}
+
 async function buildYear(profile, year, discover) {
   const { tax, foreign, isForal, region } = profile;
   if (!tax || foreign) return {
@@ -84,13 +95,15 @@ async function buildYear(profile, year, discover) {
     published: false,
   };
   if (isForal) return { items: [], coverage: foralCoverage(profile, year), published: false };
+  const snapshot = tax === 'IRPF' ? irpfCatalogue : isCatalogue;
+  const law = tax === 'IRPF' ? regionalIRPFLaw(region) : null;
+  const legalLinks = law ? [official('BOE · Normativa autonómica de ' + profile.regionName, law)] : [];
   if (year === publishedYear) {
-    const snapshot = tax === 'IRPF' ? irpfCatalogue : isCatalogue;
     const territorial = tax === 'IRPF'
       ? 'Incluye las deducciones estatales seleccionadas y el catálogo autonómico de las 15 comunidades de régimen común.'
       : 'Incluye deducciones y bonificaciones estatales y una selección de incentivos territoriales del manual de Sociedades.';
     return { items: filterCatalog(snapshot, profile, year), published: true,
-      coverage: { status: 'verified', description: territorial, reviewedAt: '2026-12-10', manuals: commonManuals[tax] } };
+      coverage: { status: 'verified', description: territorial, reviewedAt: '2026-12-10', manuals: [...legalLinks, ...commonManuals[tax]] } };
   }
   const current = year === 2026 ? tax === 'IRPF' ? irpfCatalogueUpdates : isCatalogueUpdates : [];
   const annual = await discover({ tax, year, region, regionalSlug: tax === 'IRPF' ? regionalSlugs.get(region) : null })
@@ -98,7 +111,10 @@ async function buildYear(profile, year, discover) {
   const withItems = annual.items.some(item => item.exercise === year && item.tax === tax);
   const publication = annual.publication ?? (withItems ? 'published' : 'pending');
   const available = publication === 'published';
-  const manuals = [...annual.manuals, officialIndexes[tax], ...(year === 2026 ? [updates[tax]] : [])];
+  const manuals = [...annual.manuals, ...legalLinks, officialIndexes[tax], ...(year === 2026 ? [updates[tax]] : [])];
+  const officialTerritorialItems = annual.items.some(item =>
+    item.exercise === year && item.tax === tax && item.scope === 'autonomica' && item.region === region);
+  const territorialMeasures = officialTerritorialItems ? [] : verifiedRegionalMeasures(profile, year);
   const description = available
     ? withItems
       ? 'Selección del manual oficial del ejercicio. Consulta la guía para comprobar los requisitos y el resto de medidas.'
@@ -107,12 +123,13 @@ async function buildYear(profile, year, discover) {
       ? 'El índice oficial de la AEAT no está accesible en este momento. Se mantienen las novedades ya contrastadas.'
       : 'La AEAT todavía no lista el manual de este ejercicio. De momento puedes consultar las novedades contrastadas.';
   return {
-    items: filterCatalog([...current, ...annual.items], profile, year), published: available,
+    items: filterCatalog([...current, ...territorialMeasures, ...annual.items], profile, year), published: available,
     coverage: {
       status: available ? 'reference' : publication === 'unavailable' ? 'unavailable' : 'pending',
       publication,
       description,
       manuals: manuals.filter((entry, index) => manuals.findIndex(candidate => candidate.url === entry.url) === index),
+      territorialReference: officialTerritorialItems ? null : territorialReference(profile, snapshot),
     },
   };
 }
@@ -145,7 +162,7 @@ export async function getFiscalDetector({ svc, company, year, today, discover = 
     const currentProfile = resolveProfile(currentYear);
     if (currentProfile.tax) {
       const currentResult = await buildYear(currentProfile, currentYear, discover);
-      if (currentResult.published || !derived.tax) {
+      if (currentResult.published || !derived.tax || derived.historicalLegalFormReference) {
         yearToShow = currentYear;
         derived = currentProfile;
         result = currentResult;

@@ -5,12 +5,16 @@ import { build } from 'esbuild';
 const userA = { id: 'qa-a', email: 'alex@example.invalid', role: 'user' };
 const userB = { id: 'qa-b', email: 'other@example.invalid', role: 'user', data: { company_id: 'qa-company' } };
 const colleague = { id: 'qa-colleague', email: 'colleague@example.invalid', role: 'user' };
-const company = { owner_email: userA.email, usuarios_autorizados: [colleague.email] };
+const company = { id: 'qa-company', owner_email: userA.email, usuarios_autorizados: [colleague.email] };
 const records = new Map(), events = new Map();
 const calls = [];
 const source = {
   url: 'https://www.boe.es/buscar/act.php?id=BOE-A-1992-28740',
   extracto: 'Este texto sintético solo verifica el circuito de comprobación de una fuente.',
+};
+const regionalGuide = {
+  url: 'https://sede.agenciatributaria.gob.es/Sede/ayuda/manuales-videos-folletos/manuales-practicos/irpf-2025-deducciones-autonomicas/comunidad-autonoma-canarias/alquiler-vivienda-habitual.html',
+  extracto: 'Los contribuyentes pueden aplicar la deducción por alquiler de su vivienda habitual si cumplen los requisitos del ejercicio.',
 };
 let actor = userA, found = [source], replaceAnswer = null, officialFetchCount = 0, reviewWrites = 0;
 const qaBase44 = {
@@ -57,9 +61,10 @@ const qaBase44 = {
 const originalFetch = globalThis.fetch;
 globalThis.fetch = async (url, opts) => {
   assert.equal(opts.redirect, 'manual');
-  if (url !== source.url) return new Response(null, { status: 404 });
-  officialFetchCount++;
-  return new Response(`<html><body><main>${source.extracto}</main></body></html>`, { headers: { 'Content-Type': 'text/html' } });
+  const document = [source, regionalGuide].find(candidate => candidate.url === url);
+  if (!document) return new Response(null, { status: 404 });
+  if (document === source) officialFetchCount++;
+  return new Response(`<html><body><main>${document.extracto}</main></body></html>`, { headers: { 'Content-Type': 'text/html' } });
 };
 globalThis.qaBase44 = qaBase44;
 let handler;
@@ -149,10 +154,23 @@ try {
   assert.equal(calls.length, 5);
   found = [source];
   replaceAnswer = { respuesta: 'Criterio sin respaldo.', respaldada: false };
-  const insufficient = await run({ pregunta: '¿Qué es la prorrata?' });
-  assert.equal(insufficient.data.estado_evidencia, 'insuficiente');
-  assert.doesNotMatch(insufficient.data.respuesta, /Criterio sin respaldo/);
+  const partial = await run({ pregunta: '¿Qué es la prorrata?' });
+  assert.equal(partial.data.estado_evidencia, 'verificada');
+  assert.deepEqual(partial.data.fuentes_usadas.map(item => item.url), [source.url]);
+  assert.ok(partial.data.respuesta.includes(source.extracto));
+  assert.doesNotMatch(partial.data.respuesta, /Criterio sin respaldo/);
   assert.equal(calls.length, 7);
+
+  events.clear();
+  found = [];
+  company.direccion_fiscal = 'Domicilio de prueba, 38001 Santa Cruz de Tenerife';
+  company.regimen_fiscal = 'autonomo';
+  const territorial = await run({ pregunta: '¿Qué deducción autonómica de alquiler de vivienda puedo ver para 2025?' });
+  assert.equal(territorial.data.estado_evidencia, 'verificada');
+  assert.equal(territorial.data.fuentes_usadas[0].url, regionalGuide.url);
+  assert.equal(calls.at(-1).model, 'gpt_6_luna');
+  assert.match(calls.at(-1).prompt, /territorio_orientativo":"Canarias"/);
+  assert.ok(calls.every(call => !/38001|Domicilio de prueba|qa-company/.test(call.prompt)));
 
   const schema = JSON.parse(readFileSync('base44/entities/AIConsulta.jsonc', 'utf8'));
   assert.ok(Object.values(schema.rls).every(rule => rule.$or.every(route => ['admin', 'super_admin'].includes(route.user_condition.role))));

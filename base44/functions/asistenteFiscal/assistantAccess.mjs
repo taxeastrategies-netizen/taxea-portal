@@ -28,11 +28,11 @@ export async function requireCompany(actor, companyId, { fromDetector = false } 
   if (!company || (company.activa === false && (fromDetector || !actor.admin))) {
     throw new PublicDomainError('Empresa no disponible.', 404);
   }
-  if (actor.admin) return;
+  if (actor.admin) return company;
   const email = emailKey(actor.user.email);
   const authorized = Array.isArray(company.usuarios_autorizados) ? company.usuarios_autorizados : [];
   const member = email && (email === emailKey(company.owner_email) || authorized.some(value => email === emailKey(value)));
-  if (member || (fromDetector && company.id === companyId && await hasPersistedCompanyAssignment(actor, companyId))) return;
+  if (member || (fromDetector && company.id === companyId && await hasPersistedCompanyAssignment(actor, companyId))) return company;
   throw new PublicDomainError('Empresa no disponible.', 404);
 }
 

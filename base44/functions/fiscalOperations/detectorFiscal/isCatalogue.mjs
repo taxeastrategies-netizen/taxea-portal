@@ -11,7 +11,7 @@ const balearic = manual2025 + 'capitulo-13-regimen-fiscal-illes-balears/';
 const updates2026 = site + '/impuesto-sobre-sociedades/novedades-impuesto-sobre-sociedades/novedades-normativa-2026';
 const lis2025 = 'https://www.boe.es/buscar/act.php?id=BOE-A-2014-12328&p=20251224&tn=1';
 const lawCeuta2026 = 'https://www.boe.es/buscar/act.php?id=BOE-A-2026-18429#a3';
-const lawTechnology2026 = 'https://www.boe.es/buscar/act.php?id=BOE-A-2026-24437#a33';
+const lawTechnology2026 = 'https://www.boe.es/buscar/act.php?id=BOE-A-2026-24437#a3-5';
 
 function row(id, title, url, summary, category, details = {}) {
   const { exercise = 2025, region, type = 'deduccion', legalUrl, coverage } = details;
@@ -156,7 +156,8 @@ export const isCatalogueUpdates = [
     'Innovación', { exercise: 2026, legalUrl: lawTechnology2026, coverage: 'novedad' }),
   row('socimi-alquiler-asequible', 'SOCIMI: reducción del gravamen especial por alquiler asequible', updates2026 + '/real-decreto-ley-29-2026-octubre.html',
     'Revisar el nuevo tratamiento de beneficios sin distribuir para SOCIMI dedicadas al alquiler residencial y la transición de 2026. La reducción depende del parque de alquiler asequible y, para su nivel máximo, de la reinversión.',
-    'Vivienda', { exercise: 2026, type: 'reduccion', coverage: 'novedad' }),
+    'Vivienda', { exercise: 2026, type: 'reduccion', coverage: 'novedad',
+      legalUrl: 'https://www.boe.es/buscar/act.php?id=BOE-A-2009-17000#a9' }),
   row('ceuta-rentas', 'Rentas obtenidas en Ceuta: modificación de la bonificación', ceutaMelilla2026,
     'El Real Decreto-ley 22/2026 modifica la bonificación, el cómputo de rentas y determinados pagos fraccionados. Revisar si el período se inició en 2026, seguía abierto al entrar en vigor la norma y reúne los demás requisitos.',
     'Rentas territoriales', { exercise: 2026, region: '18', type: 'bonificacion', legalUrl: lawCeuta2026, coverage: 'novedad' }),
