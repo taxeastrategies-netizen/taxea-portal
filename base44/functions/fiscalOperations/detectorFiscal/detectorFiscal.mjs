@@ -130,6 +130,14 @@ export async function getFiscalDetector({ svc, company, year, today, discover = 
     derived = resolveProfile(yearToShow);
     result = await buildYear(derived, yearToShow, discover);
   }
+  if (selected === null && !derived.tax && yearToShow < currentYear) {
+    const currentProfile = resolveProfile(currentYear);
+    if (currentProfile.tax) {
+      yearToShow = currentYear;
+      derived = currentProfile;
+      result = await buildYear(derived, yearToShow, discover);
+    }
+  }
   const { tax, regionName, territoryStatus, classification, warnings } = derived;
   return receipt({ ok: true, companyId, year: yearToShow, years, profile: { tax, regionName, territoryStatus, classification, warnings },
     items: result.items, coverage: result.coverage });

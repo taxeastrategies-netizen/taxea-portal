@@ -87,6 +87,15 @@ const current = await detector({ year: 2026 });
 assert.equal(current.data.coverage.status, 'pending');
 assert.equal(current.data.items.length, 3);
 assert.ok(current.data.items.every(item => item.id.includes('2026')));
+const newProfile = { companyData: { ...company, regimen_fiscal: undefined },
+  profiles: [{ ...fixture, effectiveFrom: '2026-01-01' }] };
+const newCompany = await detector(newProfile);
+assert.equal(newCompany.data.year, 2026);
+assert.equal(newCompany.data.profile.tax, 'IRPF');
+assert.equal(newCompany.data.items.length, 3);
+const priorToRegistration = await detector({ ...newProfile, year: 2025 });
+assert.equal(priorToRegistration.data.profile.tax, null);
+assert.deepEqual(priorToRegistration.data.items, []);
 const isCurrent = await detector({ companyData: isCompany, profiles: [isProfile], year: 2026 });
 assert.ok(isCurrent.data.items.every(item => item.id.includes('2026')));
 assert.ok(isCurrent.data.items.length > 0);

@@ -45,6 +45,22 @@ function officialUrl(value) {
   }
 }
 
+function lawReference(item) {
+  for (const value of [item.legalUrl, item.url]) {
+    const safe = officialUrl(value);
+    if (!safe) continue;
+    const url = new URL(safe);
+    if (!['boe.es', 'www.boe.es'].includes(url.hostname)) continue;
+    const id = url.searchParams.get('id');
+    if (!/^BOE-A-\d{4}-\d{1,8}$/.test(id || '')) continue;
+    const article = url.hash.match(/^#a(\d{1,3})$/)?.[1];
+    const provision = url.hash.match(/^#da-(\d{1,3})$/)?.[1];
+    const section = article ? ', artículo ' + article : provision ? ', disposición adicional ' + provision : '';
+    return ' Comprueba la referencia oficial ' + id + section + ' y la redacción aplicable a ese ejercicio.';
+  }
+  return '';
+}
+
 function OfficialLink({ url, children }) {
   const href = officialUrl(url);
   if (!href) return null;
@@ -120,7 +136,7 @@ function OpportunityGuidance({ item, companyId, profile, year }) {
     setError('');
     try {
       const location = item.scope !== 'estatal' && profile.regionName ? ' en ' + profile.regionName.slice(0, 100) : '';
-      const pregunta = `En ${TAX_LABELS[profile.tax]}${location}, ejercicio ${year}, ¿qué requisitos y justificantes se revisan para la medida «${item.title.slice(0, 280)}»? Es una consulta general. Cita la fuente oficial y distingue los datos que conviene comprobar en un caso particular.`;
+      const pregunta = `En ${TAX_LABELS[profile.tax]}${location}, ejercicio ${year}, ¿qué requisitos y justificantes se revisan para la medida «${item.title.slice(0, 280)}»? Es una consulta general.${lawReference(item)} Cita la fuente oficial y distingue los datos que conviene comprobar en un caso particular.`;
       const response = await base44.functions.invoke('asistenteFiscal', {
         pregunta,
         company_id: companyId,
