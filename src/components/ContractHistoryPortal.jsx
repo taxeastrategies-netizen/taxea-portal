@@ -112,7 +112,13 @@ export default function ContractHistoryPortal({ companyId, userId }) {
             </li>
           ))}
         </ul>
-      ) : <p className="text-sm text-muted-foreground">Todavía no hay contratos disponibles en esta ficha.</p>}
+      ) : (
+        <p className="text-sm text-muted-foreground">
+          {first?.state === 'unlinked' || first?.state === 'review'
+            ? 'La identidad fiscal de esta ficha está pendiente de validación por Taxea.'
+            : 'Todavía no hay contratos disponibles en esta ficha.'}
+        </p>
+      )}
       {history.hasNextPage && (
         <Button type="button" variant="outline" size="sm" className="mt-4" disabled={history.isFetchingNextPage} onClick={() => void history.fetchNextPage()}>
           {history.isFetchingNextPage ? 'Cargando…' : 'Ver más contratos'}
