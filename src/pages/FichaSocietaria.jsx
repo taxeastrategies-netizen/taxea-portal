@@ -4,6 +4,7 @@ import { Briefcase, Building2, FileText, Landmark, LoaderCircle, StickyNote } fr
 import { base44 } from '@/api/base44Client';
 import NoCompanyState from '@/components/ui/NoCompanyState';
 import PageHeader from '@/components/ui/PageHeader';
+import ContractHistoryPortal from '@/components/ContractHistoryPortal';
 import { Button } from '@/components/ui/button';
 
 const dateFormat = new Intl.DateTimeFormat('es-ES', { dateStyle: 'medium', timeZone: 'UTC' });
@@ -156,6 +157,7 @@ export default function FichaSocietaria() {
           </div>
           <Activities activities={data.activities} />
           <TaxModels models={data.models} />
+          <ContractHistoryPortal key={`${userId}:${companyId}`} userId={userId} companyId={companyId} />
           {data.note?.text && (
             <Section title="Nota de tu asesor" icon={StickyNote}>
               <p className="whitespace-pre-wrap text-sm text-foreground [overflow-wrap:anywhere]">{data.note.text}</p>
@@ -172,3 +174,4 @@ export default function FichaSocietaria() {
     </div>
   );
 }
+
