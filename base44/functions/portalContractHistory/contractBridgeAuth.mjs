@@ -1,6 +1,5 @@
 const ENCODER = new TextEncoder();
 const AUDIENCE = 'taxea:portal:crm:onboardingPortalContracts:v1';
-const OWNER_EMAIL_SCOPE = 'taxea:portal:owner-email-scope:v1';
 const TIME_HEADER = 'x-taxea-bridge-time';
 const SIGNATURE_HEADER = 'x-taxea-bridge-signature';
 const MAX_SKEW_SECONDS = 45;
@@ -17,15 +16,6 @@ async function bridgeKey(secret, usage) {
   const key = decodeBase64(secret);
   if (key.length !== 32) throw new Error('Formato de clave compartida no válido.');
   return crypto.subtle.importKey('raw', key, { name: 'HMAC', hash: 'SHA-256' }, false, [usage]);
-}
-
-export async function portalOwnerEmailScope(secret, taxId, email) {
-  if (typeof taxId !== 'string' || !/^[A-Z0-9]{9}$/u.test(taxId) || typeof email !== 'string') return '';
-  const address = email.normalize('NFC').trim().toLowerCase();
-  if (address.length > 254 || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(address) || /[\x00-\x1f\x7f]/u.test(address)) return '';
-  const input = ENCODER.encode(`${OWNER_EMAIL_SCOPE}\n${taxId}\n${address}`);
-  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', await bridgeKey(secret, 'sign'), input));
-  return Array.from(mac, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 async function canonicalRequest(stamp, rawBody) {
