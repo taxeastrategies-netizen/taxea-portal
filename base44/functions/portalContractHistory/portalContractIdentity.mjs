@@ -52,7 +52,11 @@ export async function authorizeContracts(service, user, companyId) {
   const assigned = Array.isArray(company.usuarios_autorizados) && company.usuarios_autorizados.some(value => normalizedText(value) === email);
   const own = !ADVISOR.has(role) && (stored.data?.company_id || stored.company_id) === companyId;
   if (!admin && !owner && !assigned && !own) throw new PortalContractError(403, 'COMPANY_ACCESS_DENIED');
-  return { company, admin, userId: stored.id };
+  const verifiedOwnerEmail = owner && role === 'user' && normalizedText(user.role) === 'user' &&
+    user.is_verified === true && stored.is_verified === true &&
+    user.is_service !== true && stored.is_service !== true && user.disabled !== true && stored.disabled !== true
+    ? email : '';
+  return { company, admin, userId: stored.id, verifiedOwnerEmail };
 }
 
 function currentProfile(profile, today) {
@@ -94,6 +98,23 @@ export async function findContractIdentity(service, company, today) {
   if (taxId !== exactTaxId(company.nif_cif) || (authoritative && authoritative !== taxId)
       || !await withoutDuplicateIdentity(service, company.id, taxId, today)) return { state: 'review' };
   return { state: 'matched', taxId, ...(link ? { clientId: link.crm_client_id } : {}) };
+}
+
+export async function findAutomaticContractIdentity(service, auth, today) {
+  const { company, verifiedOwnerEmail } = auth;
+  const taxId = exactTaxId(company.nif_cif);
+  if (!verifiedOwnerEmail || !taxId || company.activa !== true) return null;
+  const escapedEmail = verifiedOwnerEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const companies = await service.entities.Company.filter({
+    activa: true,
+    owner_email: { $regex: `^\\s*${escapedEmail}\\s*$`, $options: 'i' },
+    nif_cif: taxIdQuery(taxId),
+  }, 'id', 3);
+  if (companies.length !== 1 || companies[0].id !== company.id ||
+      normalizedText(companies[0].owner_email) !== verifiedOwnerEmail ||
+      exactTaxId(companies[0].nif_cif) !== taxId ||
+      !await withoutDuplicateIdentity(service, company.id, taxId, today)) return null;
+  return { taxId, ownerEmail: verifiedOwnerEmail };
 }
 
 export async function manualContractMatch(service, company, today) {
