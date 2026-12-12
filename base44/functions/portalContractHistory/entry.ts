@@ -1,8 +1,8 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.53';
 import { secrets } from 'base44:runtime';
-import { portalOwnerEmailScope, signContractBridgeRequest } from './contractBridgeAuth.mjs';
+import { signContractBridgeRequest } from './contractBridgeAuth.mjs';
 import {
-  PortalContractError, RECORD_ID, authorizeContracts, findAutomaticContractIdentity, findContractIdentity, manualContractMatch, pinContractMatch,
+  PortalContractError, RECORD_ID, authorizeContracts, findContractIdentity, manualContractMatch, pinContractMatch,
 } from './portalContractIdentity.mjs';
 
 const CRM_APP_ID = '6a2b2f4f37eff72355967f1a';
@@ -52,9 +52,7 @@ async function bridge(payload) {
     if (response.status === 404) throw new PortalContractError(404, 'CONTRACT_NOT_FOUND');
     if (response.status === 409) throw new PortalContractError(409, 'LINK_CHANGED');
     if (!response.ok) throw new Error('bridge status');
-    const data = await response.json();
-    if (payload.ownerEmailScope && data?.ownerScopeEnforced !== true) throw new Error('owner scope not acknowledged');
-    return data;
+    return await response.json();
   } catch (error) {
     if (error instanceof PortalContractError) throw error;
     throw new PortalContractError(503, 'CONTRACTS_UNAVAILABLE');
@@ -124,24 +122,14 @@ export default async function portalContractHistory(req) {
     if (['link_candidate', 'link_confirm'].includes(action)) return respond(await manualLink(service, auth, input, action));
     if (!['list', 'download'].includes(action)) throw new PortalContractError(400, 'INVALID_ACTION');
 
-    const date = today();
-    const identity = await findContractIdentity(service, auth.company, date);
+    const identity = await findContractIdentity(service, auth.company, today());
     const companyId = auth.company.id;
-    let scope;
-    if (identity.state === 'matched') {
-      scope = { taxId: identity.taxId, ...(identity.clientId ? { clientId: identity.clientId } : {}) };
-    } else if (identity.state === 'unlinked' && auth.verifiedOwnerEmail) {
-      const automatic = await findAutomaticContractIdentity(service, auth, date);
-      if (automatic) {
-        const ownerEmailScope = await portalOwnerEmailScope(secrets.get('TAXEA_PORTAL_CONTRACT_BRIDGE_V1'), automatic.taxId, automatic.ownerEmail);
-        if (ownerEmailScope) scope = { taxId: automatic.taxId, ownerEmailScope };
-      }
-    }
-    if (!scope) {
+    if (identity.state !== 'matched') {
       if (action === 'download') throw new PortalContractError(404, 'CONTRACT_NOT_FOUND');
       return respond({ companyId, state: identity.state, canLink: auth.admin && identity.state === 'unlinked', contracts: [], nextCursor: null });
     }
 
+    const scope = { taxId: identity.taxId, ...(identity.clientId ? { clientId: identity.clientId } : {}) };
     if (action === 'list') {
       const result = await bridge({ action, ...scope, cursor: cursor(input.cursor) });
       if (!Array.isArray(result.contracts) || result.contracts.length > 25) throw new Error('invalid list');
