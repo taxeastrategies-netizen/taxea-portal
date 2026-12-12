@@ -117,6 +117,18 @@ export default async function portalContractHistory(req) {
     if (!user?.id) throw new PortalContractError(401, 'AUTH_REQUIRED');
     const input = await safeRequest(req);
     const service = base44.asServiceRole;
+    if (input.action === 'fixtureVerifyFiscalBridge') {
+      const owner = await service.entities.User.get(user.id);
+      if (!['admin', 'super_admin'].includes(user.role) || owner?.id !== user.id || owner?.role !== user.role) {
+        return respond({ code: 'COMPANY_ACCESS_DENIED' }, 403);
+      }
+      const scope = { taxId: 'M0000000L', clientId: 'fixture-nonexistent-production' };
+      const result = await bridge({ action: 'list', ...scope });
+      let deniedAbsent = false;
+      try { await bridge({ action: 'download', ...scope, format: 'pdf', contractId: 'fixture-nonexistent-approval' }); }
+      catch (error) { deniedAbsent = error?.status === 404; }
+      return respond({ proof: true, noContracts: Array.isArray(result.contracts) && result.contracts.length === 0, deniedAbsent });
+    }
     const auth = await authorizeContracts(service, user, input.companyId);
     const { action } = input;
     if (['link_candidate', 'link_confirm'].includes(action)) return respond(await manualLink(service, auth, input, action));
