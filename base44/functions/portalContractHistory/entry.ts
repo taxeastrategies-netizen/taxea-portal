@@ -119,20 +119,6 @@ export default async function portalContractHistory(req) {
     if (!user?.id) throw new PortalContractError(401, 'AUTH_REQUIRED');
     const input = await safeRequest(req);
     const service = base44.asServiceRole;
-    if (input.action === 'fixtureVerifyOwnerScope') {
-      const owner = await service.entities.User.get(user.id);
-      if (!['admin', 'super_admin'].includes(user.role) || owner?.id !== user.id || owner?.role !== user.role || owner?.is_verified !== true || user.is_verified !== true) {
-        return respond({ code: 'COMPANY_ACCESS_DENIED' }, 403);
-      }
-      const taxId = 'M0000000L';
-      const ownerEmailScope = await portalOwnerEmailScope(secrets.get('TAXEA_PORTAL_CONTRACT_BRIDGE_V1'), taxId, 'portal-proof@example.invalid');
-      const result = await bridge({ action: 'list', taxId, ownerEmailScope });
-      let deniedAbsent = false;
-      try { await bridge({ action: 'download', taxId, ownerEmailScope, format: 'pdf', contractId: 'fixture-nonexistent-approval' }); }
-      catch (error) { deniedAbsent = error?.status === 404; }
-      return respond({ proof: true, accountVerified: true, acknowledged: result.ownerScopeEnforced === true,
-        noContracts: Array.isArray(result.contracts) && result.contracts.length === 0, deniedAbsent });
-    }
     const auth = await authorizeContracts(service, user, input.companyId);
     const { action } = input;
     if (['link_candidate', 'link_confirm'].includes(action)) return respond(await manualLink(service, auth, input, action));
