@@ -47,7 +47,7 @@ async function bridge(payload) {
     const requestHeaders = await signContractBridgeRequest(secrets.get('TAXEA_PORTAL_CONTRACT_BRIDGE_V1'), body);
     const response = await fetch(CRM_BRIDGE_URL, {
       method: 'POST', headers: { 'content-type': 'application/json', ...requestHeaders }, body,
-      signal: AbortSignal.timeout(12_000), redirect: 'error', cache: 'no-store',
+      signal: AbortSignal.timeout(12_000), redirect: 'manual', cache: 'no-store',
     });
     if (response.status === 404) throw new PortalContractError(404, 'CONTRACT_NOT_FOUND');
     if (response.status === 409) throw new PortalContractError(409, 'LINK_CHANGED');
