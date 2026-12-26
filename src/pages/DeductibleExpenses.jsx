@@ -32,8 +32,9 @@ const STATUS_LABELS = {
 const PROFILE_TAX_LABELS = {
   irpf: 'IRPF', is: 'Impuesto sobre Sociedades', sociedades: 'Impuesto sobre Sociedades',
   iva: 'IVA', igic: 'IGIC', ipsi: 'IPSI', none: 'Sin identificar', unknown: 'Sin identificar', no_aplica: 'No aplica',
-  pequeno_empresario_igic: 'REPEP', comerciante_minorista_igic: 'Comerciante minorista', exenta_limitada: 'Exención con deducción limitada',
-  directa_normal: 'Estimación directa normal', directa_simplificada: 'Estimación directa simplificada', objetiva: 'Estimación objetiva',
+  pequeno_empresario_igic: 'REPEP', comerciante_minorista_igic: 'Comerciante minorista', exenta_limitada: 'Exención sin derecho a deducción',
+  directa: 'Estimación directa', directa_normal: 'Estimación directa normal', directa_simplificada: 'Estimación directa simplificada',
+  objetiva: 'Estimación objetiva', objetiva_modulos: 'Estimación objetiva (módulos)',
   estimacion_directa: 'Estimación directa', estimacion_directa_normal: 'Estimación directa normal',
   estimacion_directa_simplificada: 'Estimación directa simplificada', estimacion_objetiva: 'Estimación objetiva',
 };
