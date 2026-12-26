@@ -196,7 +196,8 @@ export function buildBusinessSummary(data: any, year: number, user: any = {}) {
       pendingClientTasks: openTasks.filter((task: any) => task.estado === 'pendiente_cliente').length,
       openErrors: openErrors.length,
       criticalErrors: openErrors.filter((error: any) => ['critica', 'critical', 'alta'].includes(clean(error.severidad).toLowerCase())).length,
-      unreadNotifications: data.notifications.filter((notification: any) => notification.leida !== true).slice(0, 5),
+      unreadNotifications: data.notifications.filter((notification: any) =>
+        notification.leida !== true && notification.tipo !== 'modelo_presentado').slice(0, 5),
     },
     documents: {
       total: data.documents.length,

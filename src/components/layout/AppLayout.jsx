@@ -18,6 +18,7 @@ import useAppGestures from '@/hooks/useAppGestures';
 import useShellScrollLock from '@/hooks/useShellScrollLock';
 import useCopyTextPreference from '@/hooks/useCopyTextPreference';
 import {allowsCopyText} from '@/lib/copyTextPreference.mjs';
+import TaxModelNoticeReceiver from '@/components/modelos/TaxModelNoticeReceiver';
 
 function AppLayoutInner({ user, company, isAdmin, isSuperAdmin, userRole, loadingCompany, refreshCompany }) {
   useShellScrollLock();
@@ -65,6 +66,7 @@ function AppLayoutInner({ user, company, isAdmin, isSuperAdmin, userRole, loadin
   const PORTAL_LOCKED_PATHS = ['/suscripcion', '/ajustes', '/notificaciones'];
   const isPortalLocked = !isAdmin && user && user.isPortalActive === false;
   const isOnLockedPath = PORTAL_LOCKED_PATHS.some(p => location.pathname === p);
+  const canReceiveTaxNotices = !isAdmin && !impersonation && !isPortalLocked && !loadingCompany && Boolean(user?.id && company?.id);
 
   // Redirigir usuarios con portal bloqueado
   useEffect(() => {
@@ -94,6 +96,7 @@ function AppLayoutInner({ user, company, isAdmin, isSuperAdmin, userRole, loadin
   return (
     <div ref={shellRef} data-copy-text={allowsCopyText(copyTextMode,navigation?.mobile)?'true':'false'} className="taxea-future-shell relative isolate flex h-screen overflow-hidden bg-background flex-col">
       <FutureBackdrop />
+      {canReceiveTaxNotices && <TaxModelNoticeReceiver key={`${user.id}:${company.id}:popup`} companyId={company.id} surface="popup" />}
       {impersonation && <div className="taxea-impersonation-safe-top"><ImpersonationBanner impersonation={impersonation} /></div>}
       <div className="relative z-10 flex flex-1 min-h-0 overflow-hidden">
         <Sidebar
@@ -138,6 +141,9 @@ function AppLayoutInner({ user, company, isAdmin, isSuperAdmin, userRole, loadin
             ) : (
               <div className={`taxea-mobile-content p-4 pb-[calc(10.5rem+env(safe-area-inset-bottom))] md:pb-6 lg:p-6 ${isDeptPage?'':'max-w-[1400px] mx-auto'}`}>
                 <SubscriptionGate required={needsGate} subscription={subscription} isAdmin={isAdmin}>
+                  {canReceiveTaxNotices && location.pathname === '/' && (
+                    <TaxModelNoticeReceiver key={`${user.id}:${company.id}:dashboard`} companyId={company.id} surface="dashboard" />
+                  )}
                   <PageTransition mainRef={mainRef}><MobileScreenCache context={outletContext} enabled={navigation?.mobile&&!impersonation&&!isAdmin} mainRef={mainRef}/></PageTransition>
                 </SubscriptionGate>
               </div>

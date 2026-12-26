@@ -21,7 +21,8 @@
         "tarea",
         "alerta_fiscal",
         "documento_revisado",
-        "obligacion_proxima"
+        "obligacion_proxima",
+        "modelo_presentado"
       ],
       "default": "aviso"
     },
@@ -30,6 +31,9 @@
       "default": false
     },
     "url_referencia": {
+      "type": "string"
+    },
+    "tax_delivery_batch_id": {
       "type": "string"
     }
   },

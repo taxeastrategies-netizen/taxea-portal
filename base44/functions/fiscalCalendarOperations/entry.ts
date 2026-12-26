@@ -337,8 +337,11 @@ Deno.serve(async (req) => {
       const year = Number(body.year || doc.fiscal_year || doc.anio || fiscalYear);
       if (!code || !MODEL_META[code]) throw new PublicDomainError('Selecciona un modelo fiscal valido para vincular el documento.');
       const kind = clean(body.documentKind || doc.fiscal_document_kind || 'otro');
+      const delivery = Boolean(doc.tax_delivery_batch_id) && privileged(user) && kind === 'justificante_presentacion';
+      if (delivery && (normalizeCode(doc.fiscal_model_code) !== code || normalizePeriod(doc.fiscal_period) !== period ||
+          Number(doc.fiscal_year) !== year)) throw new PublicDomainError('La referencia del justificante no coincide con su entrega.');
       const documentPayload = { fiscal_model_code: code, fiscal_period: period, fiscal_year: year, fiscal_document_kind: kind, administracion: MODEL_META[code][1], fiscal_link_status: 'vinculado', fiscal_linked_at: new Date().toISOString(), fiscal_linked_by: user.email };
-      const savedDoc = await svc.entities.Document.update(doc.id, documentPayload);
+      let savedDoc = delivery ? null : await svc.entities.Document.update(doc.id, documentPayload);
       let obligation = data.obligations.find((row: any) => normalizeCode(row.modelo_codigo || row.modelo) === code && Number(row.anio || row.fiscal_year) === year && normalizePeriod(row.periodo || row.trimestre) === period);
       const generated = generateSchedule({ codigo: code, periodicidad: body.frequency || 'segun_modelo' }, year).find((row: any) => row.period === period);
       if (!obligation) {
@@ -351,7 +354,8 @@ Deno.serve(async (req) => {
           fecha_limite_presentacion: generated?.filingDeadline || undefined,
           fecha_limite_domiciliacion: generated?.domicileDeadline || undefined,
           fecha_limite_interna: generated?.internalDeadline || undefined,
-          estado: 'pendiente_documentacion', resultado: 'pendiente', importe: 0,
+          estado: delivery ? 'presentado' : 'pendiente_documentacion', resultado: 'pendiente', importe: 0,
+          ...(delivery ? { justificante_url: doc.archivo_url } : {}),
           calendar_key: generated?.key || `${code}:${year}:${period}`, source: 'documento_fiscal',
           calendar_rule_version: RULESET,
           calendar_confidence: generated ? (generated.deadlineStatus === 'verificado' ? 'oficial_verificado' : 'provisional') : 'criterio_asesor',
@@ -362,9 +366,15 @@ Deno.serve(async (req) => {
       } else if (obligation) {
         const ids = [...new Set([...(obligation.document_ids || []), doc.id])];
         const update: any = { document_ids: ids, last_synced_at: new Date().toISOString(), last_synced_by: user.email };
-        if (kind === 'justificante_presentacion' && privileged(user)) { update.estado = 'presentado'; update.justificante_url = doc.archivo_url; }
+        if (kind === 'justificante_presentacion' && privileged(user)) {
+          if (!delivery || !['domiciliado', 'pagado', 'finalizado', 'con_requerimiento', 'no_aplica'].includes(obligation.estado)) {
+            update.estado = 'presentado';
+          }
+          if (!delivery || !obligation.justificante_url) update.justificante_url = doc.archivo_url;
+        }
         obligation = await svc.entities.TaxObligation.update(obligation.id, update);
       }
+      if (delivery) savedDoc = await svc.entities.Document.update(doc.id, documentPayload);
       return Response.json({ success: true, document: savedDoc, obligation, presentationConfirmed: kind === 'justificante_presentacion' && privileged(user) });
     }
 

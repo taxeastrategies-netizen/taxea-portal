@@ -1,0 +1,29 @@
+{
+  "name": "TaxModelDeliveryBatch",
+  "type": "object",
+  "properties": {
+    "company_id": { "type": "string" },
+    "batch_id": { "type": "string" },
+    "asset_ids": { "type": "array", "items": { "type": "string" } },
+    "documents": { "type": "array", "items": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "model": { "type": "string" },
+        "year": { "type": "integer" },
+        "period": { "type": "string" }
+      },
+      "required": ["id", "model", "year", "period"]
+    } },
+    "delivery_status": { "type": "string", "enum": ["archiving", "ready", "reserved", "sent", "uncertain", "no_contact", "pending", "no_new_documents"] },
+    "email_requested_at": { "type": "string" },
+    "email_completed_at": { "type": "string" }
+  },
+  "required": ["company_id", "batch_id", "asset_ids", "delivery_status"],
+  "rls": {
+    "create": { "user_condition": { "role": "admin" } },
+    "read": { "user_condition": { "role": "admin" } },
+    "update": { "user_condition": { "role": "admin" } },
+    "delete": { "user_condition": { "role": "admin" } }
+  }
+}

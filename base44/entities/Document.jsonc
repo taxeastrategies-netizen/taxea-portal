@@ -92,6 +92,27 @@
       ],
       "default": "sin_clasificar"
     },
+    "tax_delivery_batch_id": {
+      "type": "string",
+      "rls": { "read": false, "write": false }
+    },
+    "tax_delivery_pdf_sha256": {
+      "type": "string",
+      "rls": { "read": false, "write": false }
+    },
+    "tax_delivery_receipt_key": {
+      "type": "string",
+      "rls": { "read": false, "write": false }
+    },
+    "tax_delivery_receipt_alias": {
+      "type": "string",
+      "rls": { "read": false, "write": false }
+    },
+    "tax_delivery_filed_date": {
+      "type": "string",
+      "format": "date",
+      "rls": { "read": false, "write": false }
+    },
     "fiscal_linked_at": {
       "type": "string",
       "format": "date-time"

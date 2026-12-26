@@ -1,400 +1,314 @@
-import { uploadUnassignedDocument, uploadCompanyDocument, assignStagedDocument } from '@/lib/privateDocuments';
-import { useState, useRef, useCallback } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
+import { AlertCircle, CloudUpload, Loader2, Upload } from 'lucide-react';
 import { base44 } from '@/api/base44Client';
-import { Upload, CloudUpload, Zap, CheckCircle2, AlertTriangle } from 'lucide-react';
 import PageHeader from '@/components/ui/PageHeader';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
 import ColaProcesamiento from '@/components/modelos/ColaProcesamiento';
 import PanelRevision from '@/components/modelos/PanelRevision';
-import { generarMensajeWhatsApp, formatearTelefono } from '@/lib/whatsappMensaje';
+import {
+  deliveryErrorMessage, MAX_BATCH_FILES, modelReviewMessage, normalizeModelExtraction, readTaxModel, taxModelDelivery,
+  uploadTaxModel,
+} from '@/lib/subidaModelos.mjs';
+import { cn } from '@/lib/utils';
 
-let nextId = 1;
-
-
-const MODELO_A_CARPETA = {
-  modelo_303: 'fiscal_iva', modelo_390: 'fiscal_iva',
-  modelo_130: 'fiscal_irpf', modelo_111: 'fiscal_retenciones', modelo_115: 'fiscal_retenciones',
-  modelo_202: 'fiscal_is', modelo_200: 'fiscal_is',
-  modelo_349: 'fiscal_intracomunitarias',
-  modelo_420_igic: 'fiscal_igic', modelo_425_igic: 'fiscal_igic',
-  renta: 'fiscal_irpf', cuentas_anuales: 'cont_cuentas_anuales',
-  otra: 'fiscal_declaraciones',
+const parallelFiles = 3;
+const finished = new Set(['confirmado', 'duplicado', 'ignorado']);
+const noticeLabels = {
+  sent: 'Correo enviado',
+  already_sent: 'Correo ya enviado',
+  no_contact: 'Sin correo de contacto',
+  pending: 'Correo pendiente',
+  uncertain: 'Envío pendiente de verificación',
 };
 
-async function extraerConIA(fileUrl, fileName) {
-  // Lee el PDF completo y extrae datos del documento real
-  const result = await base44.controlledCore.InvokeLLM({
-    prompt: `Eres un experto en modelos fiscales españoles. Lee este PDF y extrae TODOS los datos posibles.
-
-Busca especialmente:
-- DNI/CIF/NIF del contribuyente (en mayúsculas, formato español: 12345678A o 12345678-A)
-- Razón social / Nombre completo
-- Modelo fiscal (303, 390, 130, 111, 115, 202, 200, 349, 420, 425, IS, Renta, etc.)
-- Ejercicio / Año (4 dígitos)
-- Período (T1, T2, T3, T4, 1T, 2T, 3T, 4T, o el trimestre que aparezca)
-- CSV (código de autenticación)
-- NRC (número de referencia de control)
-- Importe total a ingresar o devolver
-
-Nombre archivo: "${fileName}"
-
-Responde SIEMPRE en JSON, incluso si algunos campos están vacíos. Para confianza: usa "alta" si tienes NIF+modelo claros, "media" si modelo es claro pero faltan datos, "baja" si hay dudas o ambigüedad.`,
-    file_urls: fileUrl,
-    response_json_schema: {
-      type: 'object',
-      properties: {
-        modelo: { type: 'string', description: 'Ej: modelo_303, modelo_390' },
-        ejercicio: { type: 'string', description: '4 dígitos' },
-        periodo: { type: 'string', description: 'T1, T2, T3, T4 o similar' },
-        trimestre: { type: 'string' },
-        nif_cif: { type: 'string', description: 'DNI/CIF/NIF en mayúsculas' },
-        razon_social: { type: 'string' },
-        importe: { type: 'number' },
-        csv: { type: 'string' },
-        nrc: { type: 'string' },
-        confianza: { type: 'string', description: 'alta, media o baja' }
-      }
-    }
-  });
-  return result;
-}
-
-async function buscarEmpresa(companies, nif, razonSocial) {
-  if (nif) {
-    const match = companies.find(c => c.nif_cif?.replace(/\s/g,'').toLowerCase() === nif.replace(/\s/g,'').toLowerCase());
-    if (match) return match;
-  }
-  if (razonSocial) {
-    const lower = razonSocial.toLowerCase();
-    const match = companies.find(c => c.razon_social?.toLowerCase().includes(lower) || lower.includes(c.razon_social?.toLowerCase()));
-    if (match) return match;
-  }
-  return null;
+function BatchResult({ summary }) {
+  if (!summary) return null;
+  return (
+    <section aria-label="Resultado de la publicación" className="rounded-xl border border-border bg-card px-4 py-3 text-sm">
+      <p className="font-semibold text-foreground" role="status">
+        {summary.archived} archivados · {summary.duplicates} duplicados · {summary.errors} pendientes
+      </p>
+      {summary.summaries.length > 0 && (
+        <ul className="mt-2 space-y-1 text-muted-foreground">
+          {summary.summaries.map(({ companyId, companyName, status, message }) => (
+            <li key={companyId}>
+              {companyName} · {noticeLabels[status] || 'Aviso pendiente de confirmar'}
+              {message ? ` · ${message}` : ''}
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
 }
 
 export default function SubidaMasivaModelos() {
-  const { user, isAdmin } = useOutletContext() || {};
+  const { isAdmin } = useOutletContext() || {};
   const [items, setItems] = useState([]);
-  const [companies, setCompanies] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [dragOver, setDragOver] = useState(false);
-  const [companiesLoaded, setCompaniesLoaded] = useState(false);
-  const fileRef = useRef(null);
+  const [busy, setBusy] = useState(false);
+  const [retryBatch, setRetryBatch] = useState(null);
+  const [pendingDeliveries, setPendingDeliveries] = useState([]);
+  const [error, setError] = useState('');
+  const [summary, setSummary] = useState(null);
+  const fileInput = useRef(null);
+  const queue = useRef([]);
+  const slots = useRef(0);
+  const coolingUntil = useRef(0);
+  const stagedAssets = useRef(new Map());
+  const active = useRef(true);
+  const publishGuard = useRef(false);
+  const rowCount = useRef(0);
 
-  const loadCompanies = async () => {
-    if (companiesLoaded) return;
-    const data = await base44.entities.Company.list();
-    setCompanies(data || []);
-    setCompaniesLoaded(true);
-    return data || [];
-  };
-
-  const procesarItem = useCallback(async (id, file, companiesList) => {
-    setItems(prev => prev.map(i => i.id === id ? { ...i, estado: 'procesando' } : i));
-    
-    // 1. Subir PDF primero
-    const { file_url } = await uploadUnassignedDocument(file);
-    
-    // 2. IA lee el PDF completo
-    const extraccion = await extraerConIA(file_url, file.name);
-    
-    // 3. Buscar cliente por NIF (lo más importante ahora)
-    const empresa = await buscarEmpresa(companiesList, extraccion?.nif_cif, extraccion?.razon_social);
-
-    const estado = empresa
-      ? (extraccion?.confianza === 'baja' ? 'revision' : 'identificado')
-      : 'no_identificado';
-
-    const previewUrl = file.type === 'application/pdf' ? file_url : null;
-
-    setItems(prev => prev.map(i => i.id === id ? {
-      ...i, estado,
-      extraccion: { ...extraccion, company_id: empresa?.id },
-      previewUrl
-    } : i));
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; queue.current = []; };
   }, []);
 
-  const handleFiles = async (files) => {
-    const companiesList = await loadCompanies();
-    const newItems = Array.from(files).map(f => ({
-      id: nextId++, file: f, estado: 'pendiente', extraccion: null, previewUrl: null
-    }));
-    setItems(prev => [...prev, ...newItems]);
-    if (newItems.length > 0) setSelectedId(newItems[0].id);
-    // Procesar en paralelo (máx 3 a la vez)
-    const chunks = [];
-    for (let i = 0; i < newItems.length; i += 3) chunks.push(newItems.slice(i, i + 3));
-    for (const chunk of chunks) {
-      await Promise.all(chunk.map(item => procesarItem(item.id, item.file, companiesList)));
-    }
-  };
+  function patchRow(id, patch) {
+    if (active.current) setItems((previous) => previous.map((item) => item.id === id ? { ...item, ...patch } : item));
+  }
 
-  const handleConfirmar = async (item, empresa) => {
-    if (!empresa) return;
-    const ex = item.extraccion || {};
-    const now = new Date();
-    const nombreArchivo = `${empresa.razon_social?.replace(/\s+/g,'_')}_${empresa.nif_cif}_${ex.modelo || 'doc'}_${ex.ejercicio || ''}_${ex.periodo || ''}.pdf`;
-    const carpeta = MODELO_A_CARPETA[ex.modelo] || 'fiscal_declaraciones';
-    const modeloLabel = (ex.modelo || 'Modelo fiscal').replace(/_/g, ' ').toUpperCase();
-    const periodo = ex.periodo || ex.trimestre || ex.ejercicio || '';
-    const emailEmpresa = empresa.email || empresa.owner_email;
+  function inspect(assetId, extraction) {
+    return taxModelDelivery(base44, { action: 'inspect', assetId, extraction });
+  }
 
-    // Asegura una URL de archivo válida: si el PDF no se subió durante el procesamiento, se sube ahora
-    let archivoUrl = typeof item.previewUrl === 'string' && item.previewUrl.trim() !== '' ? item.previewUrl : '';
-    if (!archivoUrl && item.file) {
-      const { file_url } = await uploadCompanyDocument({ file: item.file, companyId: empresa.id });
-      archivoUrl = file_url;
-      setItems(prev => prev.map(i => i.id === item.id ? { ...i, previewUrl: archivoUrl } : i));
-    }
-    if (!archivoUrl) {
-      setItems(prev => prev.map(i => i.id === item.id ? { ...i, estado: 'ignorado' } : i));
-      return;
-    }
-
-    // Copy a verified admin-staging asset to the confirmed company. Preserve the
-    // original in staging until archival completes; never infer ownership in AI.
-    archivoUrl = (await assignStagedDocument(archivoUrl, empresa.id)).file_url;
-    // 1. Archivar PDF en Documentos
-    const docData = {
-      company_id: empresa.id,
-      nombre: nombreArchivo,
-      carpeta,
-      archivo_url: archivoUrl,
-      tipo_archivo: 'application/pdf',
-      anio: parseInt(ex.ejercicio) || now.getFullYear(),
-      trimestre: ex.trimestre,
-      estado: 'aprobado',
-      etiquetas: [ex.modelo, 'presentado', 'taxea'].filter(Boolean),
-      subido_por: user?.email,
-      fiscal_model_code: String(ex.modelo || '').replace(/^modelo_/, '').replace(/_igic$/, '').replace(/\D/g, ''),
-      fiscal_period: periodo,
-      fiscal_year: parseInt(ex.ejercicio) || now.getFullYear(),
-      fiscal_document_kind: 'justificante_presentacion',
-      administracion: carpeta === 'fiscal_modelos_atc' ? 'ATC' : 'AEAT',
-      fiscal_link_status: 'detectado',
-    };
-    const doc = await base44.entities.Document.create(docData);
-
-    // 2. Vincular con el calendario fiscal y actualizar la obligación sin inventar el vencimiento
-    let oblig = null;
-    if (ex.modelo && periodo) {
-      const linkResponse = await base44.functions.invoke('fiscalCalendarOperations', {
-        action: 'link_document',
-        companyId: empresa.id,
-        documentId: doc.id,
-        modelCode: String(ex.modelo).replace(/^modelo_/, '').replace(/_igic$/, '').replace(/\D/g, ''),
-        period: periodo,
-        year: parseInt(ex.ejercicio) || now.getFullYear(),
-        documentKind: 'justificante_presentacion',
-      });
-      oblig = linkResponse.data?.obligation || null;
-      if (oblig) {
-        oblig = await base44.entities.TaxObligation.update(oblig.id, {
-          estado: 'presentado',
-          justificante_url: doc.archivo_url,
-          comentarios_asesor: [
-            oblig.comentarios_asesor || '',
-            `Presentado por Taxea el ${now.toLocaleDateString('es-ES')}`,
-            ex.csv ? `CSV: ${ex.csv}` : '',
-            ex.nrc ? `NRC: ${ex.nrc}` : ''
-          ].filter(Boolean).join(' | '),
-          importe: ex.importe || oblig.importe,
-        });
+  async function readWithRateLimit(reference) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const delay = coolingUntil.current - Date.now();
+      if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+      if (!active.current) return null;
+      try {
+        return await readTaxModel(base44, reference);
+      } catch (ocrError) {
+        const code = ocrError?.response?.data?.code;
+        if (code !== 'AI_LIMIT_MINUTE' || attempt === 3) throw ocrError;
+        coolingUntil.current = Math.max(coolingUntil.current, Date.now() + 61_000);
       }
     }
+    return null;
+  }
 
-    // 3. Notificación interna
-    await base44.entities.Notification.create({
-      company_id: empresa.id,
-      destinatario_email: emailEmpresa,
-      titulo: `✅ ${modeloLabel} presentado`,
-      mensaje: `Taxea ha presentado recientemente tu ${modeloLabel} ${periodo}. Tu documentación fiscal está al día.`,
-      tipo: 'documento_revisado',
-      leida: false,
-      url_referencia: '/obligaciones',
-    });
+  async function processFile(item) {
+    patchRow(item.id, { estado: 'procesando', error: '', ready: false });
+    try {
+      const staged = item.staged || await uploadTaxModel(base44, item.file);
+      if (!active.current) return;
+      const previousId = stagedAssets.current.get(staged.assetId);
+      if (previousId && previousId !== item.id) {
+        patchRow(item.id, { estado: 'duplicado', duplicateOf: previousId });
+        return;
+      }
+      stagedAssets.current.set(staged.assetId, item.id);
+      patchRow(item.id, { staged });
+      const result = await readWithRateLimit(staged.reference);
+      if (!result || !active.current) return;
+      const { extraction, confidence } = result;
+      patchRow(item.id, { extraction, confidence });
+      const match = await inspect(staged.assetId, extraction);
+      const ready = match.eligible === true && Boolean(match.company?.id) && confidence === 'alta';
+      patchRow(item.id, {
+        estado: ready ? 'identificado' : 'revision',
+        company: match.company,
+        error: modelReviewMessage(match.reason, !ready ? 'Contrasta los datos con el PDF y valida este justificante.' : ''),
+        ready,
+      });
+    } catch (uploadError) {
+      patchRow(item.id, { estado: 'error', ready: false, error: deliveryErrorMessage(uploadError, 'No se pudo analizar este PDF.') });
+    }
+  }
 
-    // 4. Email premium HTML
-    if (emailEmpresa) {
-      await base44.controlledCore.SendEmail({
-        operation: 'tax_notice', companyId: empresa.id, documentId: doc.id,
+  function processQueue() {
+    while (active.current && slots.current < parallelFiles && queue.current.length) {
+      const item = queue.current.shift();
+      slots.current++;
+      void processFile(item).finally(() => {
+        slots.current--;
+        processQueue();
       });
     }
+  }
 
-    // 5. WhatsApp: conservar borrador sin enviar; el canal automático no está contratado.
-    const telefonoRaw = empresa.telefono;
-    const telefonoFormateado = formatearTelefono(telefonoRaw);
-    
-    if (telefonoFormateado) {
-      const mensajeWA = generarMensajeWhatsApp({
-        nombreCliente: empresa.razon_social || empresa.nombre_comercial,
-        modeloKey: ex.modelo,
-        ejercicio: ex.ejercicio,
-        periodo,
-        importe: ex.importe,
-        csv: ex.csv,
-        nrc: ex.nrc,
-        resultado: ex.resultado,
+  function addFiles(files) {
+    if (publishGuard.current || retryBatch) return;
+    const incoming = Array.from(files || []);
+    if (!incoming.length) return;
+    const remaining = Math.max(0, MAX_BATCH_FILES - rowCount.current);
+    const rows = incoming.slice(0, remaining).map((file) => ({ id: crypto.randomUUID(), file, estado: 'pendiente' }));
+    setError(rows.length < incoming.length ? `La cola admite ${MAX_BATCH_FILES} archivos por tanda.` : '');
+    if (!rows.length) return;
+    rowCount.current += rows.length;
+    setItems((previous) => [...previous, ...rows]);
+    setSelectedId((previous) => previous || rows[0].id);
+    queue.current.push(...rows);
+    processQueue();
+  }
+
+  function updateReview(item) {
+    if (!item.ready) return;
+    patchRow(item.id, { ready: false, estado: 'revision', company: null });
+  }
+
+  async function validateReview(item, values) {
+    if (publishGuard.current || retryBatch || !item.staged?.assetId) return;
+    const extraction = normalizeModelExtraction(values);
+    patchRow(item.id, { estado: 'validando', extraction, ready: false, error: '' });
+    try {
+      const match = await inspect(item.staged.assetId, extraction);
+      const ready = match.eligible === true && Boolean(match.company?.id);
+      patchRow(item.id, {
+        estado: ready ? 'identificado' : 'revision',
+        company: match.company,
+        error: modelReviewMessage(match.reason, !ready ? 'Comprueba los datos del justificante antes de archivar.' : ''),
+        ready,
       });
+    } catch (reviewError) {
+      patchRow(item.id, { estado: 'revision', company: null, error: deliveryErrorMessage(reviewError, 'No se pudo validar la asignación.') });
+    }
+  }
 
-      // Crear log primero
-      await base44.entities.WhatsAppLog.create({
-        company_id: empresa.id,
-        destinatario_nombre: empresa.razon_social || empresa.nombre_comercial,
-        destinatario_telefono: telefonoFormateado,
-        modelo_label: modeloLabel,
-        periodo,
-        mensaje: mensajeWA,
-        estado: 'pendiente',
-        proveedor: 'manual',
-        error_detalle: 'Borrador. Envío automático por WhatsApp desactivado.',
-        obligacion_id: oblig?.id,
+  function retryItem(item) {
+    if (publishGuard.current || retryBatch) return;
+    patchRow(item.id, { estado: 'pendiente', error: '', ready: false });
+    queue.current.push(item);
+    processQueue();
+  }
+
+  function startNextBatch() {
+    if (publishGuard.current || retryBatch || items.some((item) => !finished.has(item.estado))) return;
+    rowCount.current = 0;
+    stagedAssets.current.clear();
+    setItems([]);
+    setSelectedId(null);
+    setError('');
+  }
+
+  async function publishBatch(previousDelivery) {
+    if (publishGuard.current) return;
+    const ready = items.filter((item) => item.ready && item.staged?.assetId);
+    const request = previousDelivery?.request || retryBatch || {
+      action: 'publish',
+      batchId: crypto.randomUUID(),
+      items: ready.map(({ staged, extraction }) => ({ assetId: staged.assetId, extraction })),
+    };
+    if (!request.items.length) return;
+    const included = new Set(request.items.map(({ assetId }) => assetId));
+    publishGuard.current = true;
+    setBusy(true);
+    setError('');
+    setItems((previous) => previous.map((item) =>
+      included.has(item.staged?.assetId) && !finished.has(item.estado) ? { ...item, estado: 'archivando' } : item));
+    try {
+      const result = await taxModelDelivery(base44, request);
+      const results = new Map((result.items || []).map((item) => [item.assetId, item]));
+      if ([...included].some((assetId) => !results.has(assetId))) throw new Error('La respuesta del lote está incompleta. Reintenta el mismo envío.');
+      const batchCompanies = previousDelivery?.companies ||
+        new Map(items.filter((item) => item.company).map((item) => [item.company.id, item.company.name]));
+      setItems((previous) => previous.map((item) => {
+        const row = results.get(item.staged?.assetId);
+        if (!row || finished.has(item.estado)) return item;
+        if (row.status === 'archived') return { ...item, estado: 'confirmado', ready: false, error: '' };
+        if (row.status === 'duplicate') return { ...item, estado: 'duplicado', ready: false, error: '' };
+        return { ...item, estado: 'revision', ready: false,
+          error: modelReviewMessage(row.message, 'El servidor no pudo completar el archivo de este PDF.') };
+      }));
+      const summaries = (result.summaries || []).map((row) => ({
+        ...row, companyName: batchCompanies.get(row.companyId) || 'Empresa del lote',
+      }));
+      setSummary({
+        archived: result.items.filter((item) => item.status === 'archived').length,
+        duplicates: result.items.filter((item) => item.status === 'duplicate').length,
+        errors: result.items.filter((item) => item.status === 'error').length,
+        summaries,
       });
-
-      // El mensaje queda disponible para revisión manual; no se llama a un proveedor externo.
+      setRetryBatch(null);
+      const pending = summaries.filter((row) => ['pending', 'no_contact'].includes(row.status));
+      setPendingDeliveries((prior) => [
+        ...prior.filter((delivery) => delivery.request.batchId !== request.batchId),
+        ...(pending.length ? [{ request, companies: batchCompanies, pending }] : []),
+      ]);
+    } catch (publishError) {
+      if (!previousDelivery) setRetryBatch(request);
+      setError(deliveryErrorMessage(publishError, 'No se pudo confirmar la entrega. Reintenta el mismo lote.'));
+      setItems((previous) => previous.map((item) =>
+        item.estado === 'archivando' ? { ...item, estado: 'revision' } : item));
+    } finally {
+      publishGuard.current = false;
+      setBusy(false);
     }
+  }
 
-    // 6. Timeline
-    await base44.entities.TimelineEvent.create({
-      company_id: empresa.id,
-      tipo: 'modelo_presentado',
-      titulo: `${modeloLabel} presentado`,
-      descripcion: `Presentado por Taxea el ${now.toLocaleDateString('es-ES')}${periodo ? ` — Período: ${periodo}` : ''}${ex.csv ? ` — CSV: ${ex.csv}` : ''}`,
-      color: 'verde',
-      entidad_tipo: 'TaxObligation',
-      entidad_id: oblig?.id,
-      usuario_email: user?.email,
-      automatico: false,
-      visibilidad: 'ambos',
-      afecta_health_score: true,
-      estado_nuevo: 'presentado',
-    });
+  if (!isAdmin) return <p className="p-8 text-center text-sm text-muted-foreground">Acceso reservado a administración.</p>;
 
-    // 6. Actualizar health score del cliente
-    const crm = await base44.entities.ClientCRM.filter({ company_id: empresa.id });
-    if (crm[0]) {
-      const newScore = Math.min(100, (crm[0].health_score || 75) + 5);
-      await base44.entities.ClientCRM.update(crm[0].id, {
-        health_score: newScore,
-        estado_fiscal: 'verde',
-      });
-    }
-
-    // 7. Marcar como confirmado
-    setItems(prev => prev.map(i => i.id === item.id ? { ...i, estado: 'confirmado' } : i));
-  };
-
-  const handleIgnorar = (id) => {
-    setItems(prev => prev.map(i => i.id === id ? { ...i, estado: 'ignorado' } : i));
-  };
-
-  const handleReprocesar = async (id) => {
-    const item = items.find(i => i.id === id);
-    if (!item) return;
-    const companiesList = companiesLoaded ? companies : await loadCompanies();
-    await procesarItem(id, item.file, companiesList);
-  };
-
-  const confirmarTodosIdentificados = async () => {
-    const pendientes = items.filter(i => i.estado === 'identificado');
-    for (const item of pendientes) {
-      const empresa = companies.find(c => c.id === item.extraccion?.company_id);
-      if (empresa) await handleConfirmar(item, empresa);
-    }
-  };
-
-  const selectedItem = items.find(i => i.id === selectedId);
-  const hayIdentificados = items.some(i => i.estado === 'identificado');
-
-  if (!isAdmin) return (
-    <div className="flex items-center justify-center h-64 text-center">
-      <div>
-        <p className="text-sm font-medium text-foreground">Acceso restringido</p>
-        <p className="text-xs text-muted-foreground mt-1">Solo administradores pueden usar esta herramienta</p>
-      </div>
-    </div>
-  );
+  const selected = items.find((item) => item.id === selectedId);
+  const readyCount = items.filter((item) => item.ready).length;
+  const reading = items.some((item) => ['pendiente', 'procesando', 'validando'].includes(item.estado));
+  const frozen = busy || Boolean(retryBatch);
+  const done = items.length > 0 && items.every((item) => finished.has(item.estado));
 
   return (
-    <div>
-      <PageHeader title="Subida masiva de modelos" subtitle="Sube PDFs · IA identifica cliente y archiva automáticamente">
-        {hayIdentificados && (
-          <Button onClick={confirmarTodosIdentificados} className="bg-teal hover:bg-teal-dark h-9">
-            <Zap className="w-4 h-4 mr-1.5" /> Confirmar todos ({items.filter(i => i.estado === 'identificado').length})
+    <div className="space-y-4">
+      <PageHeader title="Subida masiva de modelos" subtitle="Identifica al contribuyente y entrega los justificantes en su perfil.">
+        {(readyCount > 0 || retryBatch) && (
+          <Button type="button" onClick={() => publishBatch()} disabled={reading || busy} className="gap-2">
+            {busy && <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />}
+            {retryBatch ? 'Reintentar el mismo lote' : `Archivar y avisar (${readyCount})`}
           </Button>
         )}
       </PageHeader>
 
-      {items.length === 0 ? (
-        /* Drop zone inicial */
-        <div
-          onDragOver={e => { e.preventDefault(); setDragOver(true); }}
-          onDragLeave={() => setDragOver(false)}
-          onDrop={e => { e.preventDefault(); setDragOver(false); handleFiles(e.dataTransfer.files); }}
-          onClick={() => fileRef.current?.click()}
-          className={cn('border-2 border-dashed rounded-2xl p-16 text-center cursor-pointer transition-all',
-            dragOver ? 'border-teal bg-teal/5' : 'border-border hover:border-teal/40 hover:bg-secondary/20')}
-        >
-          <div className="w-16 h-16 bg-teal-light rounded-2xl mx-auto mb-4 flex items-center justify-center">
-            <CloudUpload className="w-8 h-8 text-teal" />
+      <input ref={fileInput} type="file" multiple accept=".pdf,application/pdf" className="hidden"
+        onChange={(event) => { addFiles(event.target.files); event.target.value = ''; }} />
+      {error && <p role="alert" className="flex items-start gap-2 rounded-xl border border-destructive/30 p-3 text-sm text-destructive">
+        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />{error}
+      </p>}
+      <BatchResult summary={summary} />
+      {pendingDeliveries.map((delivery) => (
+        <section key={delivery.request.batchId} aria-label="Avisos pendientes" className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-3 text-sm">
+          <div className="space-y-0.5">
+            {delivery.pending.map(({ companyId, companyName, status }) => (
+              <p key={companyId}>{companyName} · {noticeLabels[status]}</p>
+            ))}
           </div>
-          <p className="text-lg font-semibold text-foreground mb-1">Arrastra los PDFs aquí</p>
-          <p className="text-sm text-muted-foreground mb-4">Modelos 303, 390, 130, 111, 115, 200, 202, 349, 420, 425, Rentas, IS…</p>
-          <Button variant="outline" className="mx-auto">
-            <Upload className="w-4 h-4 mr-2" /> Seleccionar archivos
+          <Button type="button" size="sm" variant="outline" disabled={frozen || reading}
+            onClick={() => publishBatch(delivery)}>Reintentar avisos del lote</Button>
+        </section>
+      ))}
+
+      {items.length === 0 ? (
+        <div onDragOver={(event) => { event.preventDefault(); setDragOver(true); }} onDragLeave={() => setDragOver(false)}
+          onDrop={(event) => { event.preventDefault(); setDragOver(false); addFiles(event.dataTransfer.files); }}
+          className={cn('flex flex-col items-center rounded-2xl border-2 border-dashed px-6 py-14 text-center',
+            dragOver ? 'border-teal bg-teal/5' : 'border-border')}>
+          <span className="mb-4 grid h-14 w-14 place-items-center rounded-xl bg-teal-light text-teal">
+            <CloudUpload className="h-7 w-7" aria-hidden="true" />
+          </span>
+          <p className="text-lg font-semibold">Arrastra los justificantes en PDF</p>
+          <p className="mb-4 mt-1 text-sm text-muted-foreground">Hasta 100 archivos. Máximo 25 MB por PDF.</p>
+          <Button type="button" variant="outline" className="gap-2" onClick={() => fileInput.current?.click()}>
+            <Upload className="h-4 w-4" aria-hidden="true" /> Seleccionar archivos
           </Button>
-          <input ref={fileRef} type="file" multiple accept=".pdf" className="hidden"
-            onChange={e => handleFiles(e.target.files)} />
         </div>
       ) : (
-        <div className="flex gap-4 h-[calc(100vh-220px)] min-h-96">
-          {/* Cola izquierda */}
-          <div className="w-72 flex-shrink-0 bg-card border border-border rounded-xl shadow-card overflow-hidden flex flex-col">
-            <div className="flex items-center justify-between px-3 py-2.5 border-b border-border">
-              <p className="text-xs font-semibold text-foreground">Cola de procesamiento</p>
-              <button onClick={() => fileRef.current?.click()}
-                className="text-xs text-teal hover:underline flex items-center gap-1">
-                <Upload className="w-3 h-3" /> Añadir más
-              </button>
+        <div className="grid gap-4 lg:grid-cols-[minmax(16rem,20rem)_minmax(0,1fr)]">
+          <aside className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-border bg-card shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border p-3">
+              <p className="text-sm font-semibold">Cola de procesamiento</p>
+              <Button type="button" variant="ghost" size="sm" disabled={frozen}
+                onClick={done ? startNextBatch : () => fileInput.current?.click()}>
+                {done ? 'Nueva tanda' : 'Añadir más'}
+              </Button>
             </div>
-            <div className="flex-1 overflow-hidden">
-              <ColaProcesamiento items={items} selectedId={selectedId} onSelect={setSelectedId} onReprocesar={handleReprocesar} />
-            </div>
-            <input ref={fileRef} type="file" multiple accept=".pdf" className="hidden"
-              onChange={e => handleFiles(e.target.files)} />
-          </div>
-
-          {/* Panel revisión derecha */}
-          <div className="flex-1 bg-card border border-border rounded-xl shadow-card overflow-hidden flex flex-col">
-            <div className="flex items-center justify-between px-4 py-2.5 border-b border-border">
-              <p className="text-xs font-semibold text-foreground">Panel de revisión</p>
-              {selectedItem && (
-                <div className="flex items-center gap-2">
-                  {selectedItem.estado === 'confirmado' && (
-                    <span className="flex items-center gap-1 text-xs text-green-600">
-                      <CheckCircle2 className="w-3.5 h-3.5" /> Archivado
-                    </span>
-                  )}
-                  {['revision','no_identificado'].includes(selectedItem.estado) && (
-                    <span className="flex items-center gap-1 text-xs text-amber-600">
-                      <AlertTriangle className="w-3.5 h-3.5" /> Requiere revisión manual
-                    </span>
-                  )}
-                </div>
-              )}
-            </div>
-            <div className="flex-1 overflow-hidden">
-              <PanelRevision
-                item={selectedItem}
-                companies={companies}
-                onConfirmar={handleConfirmar}
-                onIgnorar={handleIgnorar}
-                onReprocesar={handleReprocesar}
-              />
-            </div>
-          </div>
+            <ColaProcesamiento items={items} selectedId={selectedId} onSelect={setSelectedId} />
+          </aside>
+          <section aria-label="Panel de revisión" className="min-w-0 overflow-hidden rounded-xl border border-border bg-card shadow-card">
+            <PanelRevision key={selectedId} item={selected} disabled={frozen} onEdit={updateReview}
+              onValidate={validateReview} onRetry={retryItem}
+              onIgnore={(item) => patchRow(item.id, { estado: 'ignorado', ready: false, error: '' })}
+              onOpenDuplicate={setSelectedId} />
+          </section>
         </div>
       )}
     </div>

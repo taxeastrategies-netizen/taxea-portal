@@ -213,7 +213,7 @@ export default function Dashboard() {
   const people = summary?.people || {};
   const operations = summary?.operations || {};
   const documents = summary?.documents || {};
-  const notifications = operations.unreadNotifications || [];
+  const notifications = (operations.unreadNotifications || []).filter(notification => notification.tipo !== 'modelo_presentado');
 
   return (
     <main className="taxea-command-center animate-fade-in space-y-5">
@@ -339,4 +339,3 @@ function EmptyState({ icon: Icon, text }) {
 function DashboardSkeleton() {
   return <div className="space-y-5 animate-pulse"><div className="h-28 bg-muted rounded-2xl" /><div className="grid grid-cols-2 lg:grid-cols-4 gap-4">{[0, 1, 2, 3].map((item) => <div key={item} className="h-28 bg-muted rounded-xl" />)}</div><div className="grid grid-cols-1 lg:grid-cols-3 gap-4"><div className="lg:col-span-2 h-72 bg-muted rounded-xl" /><div className="h-72 bg-muted rounded-xl" /></div><div className="grid grid-cols-1 lg:grid-cols-3 gap-4">{[0, 1, 2].map((item) => <div key={item} className="h-52 bg-muted rounded-xl" />)}</div></div>;
 }
-

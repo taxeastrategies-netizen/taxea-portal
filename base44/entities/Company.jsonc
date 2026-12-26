@@ -100,6 +100,20 @@
       "default": false,
       "type": "boolean"
     },
+    "tax_model_delivery_lock_token": {
+      "type": "string",
+      "rls": {
+        "read": false,
+        "write": false
+      }
+    },
+    "tax_model_delivery_lock_expires_at": {
+      "type": "number",
+      "rls": {
+        "read": false,
+        "write": false
+      }
+    },
     "reminder_delivery_lock_token": {
       "type": "string",
       "rls": {

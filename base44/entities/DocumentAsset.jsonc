@@ -38,6 +38,10 @@
     "purpose": {
       "type": "string"
     },
+    "tax_delivery_company_id": {
+      "type": "string",
+      "rls": { "read": false, "write": false }
+    },
     "storage_provider": {
       "type": "string",
       "enum": [

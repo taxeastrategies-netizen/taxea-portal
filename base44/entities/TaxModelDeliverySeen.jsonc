@@ -1,0 +1,17 @@
+{
+  "name": "TaxModelDeliverySeen",
+  "type": "object",
+  "properties": {
+    "company_id": { "type": "string" },
+    "user_id": { "type": "string" },
+    "surface": { "type": "string", "enum": ["popup", "dashboard"] },
+    "batch_ids": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["company_id", "user_id", "surface", "batch_ids"],
+  "rls": {
+    "create": { "user_condition": { "role": "admin" } },
+    "read": { "user_condition": { "role": "admin" } },
+    "update": { "user_condition": { "role": "admin" } },
+    "delete": { "user_condition": { "role": "admin" } }
+  }
+}

@@ -17,6 +17,7 @@ const TIPO_CONFIG = {
   tarea: { icon: CheckSquare, color: 'bg-amber-50 text-amber-600' },
   alerta_fiscal: { icon: AlertTriangle, color: 'bg-red-50 text-red-600' },
   documento_revisado: { icon: FileText, color: 'bg-green-50 text-green-600' },
+  modelo_presentado: { icon: FileText, color: 'bg-green-50 text-green-600' },
   obligacion_proxima: { icon: Calendar, color: 'bg-purple-50 text-purple-600' },
 };
 
