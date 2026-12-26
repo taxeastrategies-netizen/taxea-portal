@@ -24,6 +24,7 @@ const ROLE_LABELS = {
 
 const TAX_MODULES = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard, path: '/tax-accounting/dashboard' },
+  { id: 'gastos-deducibles', label: 'Gastos deducibles', icon: Receipt, path: '/tax-accounting/gastos-deducibles' },
   { id: 'asesoria', label: 'Bandeja del asesor', icon: BriefcaseBusiness, path: '/tax-accounting/asesoria', adminOnly: true },
   { id: 'facturas', label: 'Facturas', icon: FileText, path: '/tax-accounting/facturas' },
   { id: 'ingresos-gastos', label: 'Ingresos y Gastos', icon: TrendingUp, path: '/tax-accounting/ingresos-gastos' },

@@ -10,6 +10,7 @@ import {
 
 const BREADCRUMBS = {
   '/tax-accounting/dashboard': ['Fiscalidad y Contabilidad', 'Dashboard'],
+  '/tax-accounting/gastos-deducibles': ['Fiscalidad y Contabilidad', 'Gastos deducibles'],
   '/tax-accounting/asesoria': ['Fiscalidad y Contabilidad', 'Bandeja del asesor'],
   '/tax-accounting/facturas': ['Fiscalidad y Contabilidad', 'Facturas'],
   '/tax-accounting/ingresos-gastos': ['Fiscalidad y Contabilidad', 'Ingresos y Gastos'],

@@ -100,6 +100,16 @@
       "default": false,
       "type": "boolean"
     },
+    "tax_expense_guide_pdf": {
+      "type": "object",
+      "description": "PDF de gastos enlazado desde almacenamiento privado y gestionado por el servidor.",
+      "properties": {
+        "assetId": { "type": "string" },
+        "uploadedAt": { "type": "string", "format": "date-time" },
+        "uploadedBy": { "type": "string" }
+      },
+      "rls": { "read": false, "write": false }
+    },
     "tax_model_delivery_lock_token": {
       "type": "string",
       "rls": {

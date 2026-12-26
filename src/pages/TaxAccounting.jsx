@@ -4,6 +4,7 @@ import { useAuth } from '@/lib/AuthContext';
 import { canAccessTaxModule, hasPlatformAdminRole } from '@/lib/taxModuleAccess.mjs';
 
 const TaxDashboard = lazy(() => import('@/components/tax/TaxDashboard'));
+const DeductibleExpenses = lazy(() => import('./DeductibleExpenses'));
 const Facturas = lazy(() => import('./Facturas'));
 const IngresosGastos = lazy(() => import('./IngresosGastos'));
 const Presupuestos = lazy(() => import('./Presupuestos'));
@@ -38,6 +39,7 @@ export default function TaxAccounting() {
   }
 
   switch (module) {
+    case 'gastos-deducibles': return <DeductibleExpenses />;
     case 'asesoria': return isPlatformAdmin ? <AdvisorWorkspace /> : <Navigate to="/tax-accounting/dashboard" replace />;
     case 'facturas': return <Facturas />;
     case 'ingresos-gastos': return <IngresosGastos />;
