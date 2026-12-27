@@ -15,6 +15,20 @@ const json = (body, status = 200) => Response.json(body, { status, headers });
 const failed = (error, status, code) => json({ ok: false, error, ...(code ? { code } : {}) }, status);
 export const httpStatus = error => Number(error?.response?.status ?? error?.status ?? 0);
 
+async function retryRead(operation) {
+  for (const delay of [400, 1100, 2300]) {
+    try { return await operation(); }
+    catch (error) {
+      if (httpStatus(error) !== 429) throw error;
+      const wrapper = error?.response?.headers ?? error?.headers;
+      const seconds = Number(wrapper?.get?.('retry-after') ?? wrapper?.['retry-after']);
+      const serverDelay = Number.isFinite(seconds) ? Math.min(seconds * 1000, 8000) : 0;
+      await new Promise(resolve => setTimeout(resolve, Math.max(delay, serverDelay) + Math.floor(Math.random() * 160)));
+    }
+  }
+  return operation();
+}
+
 function isDisabled(actor) {
   return [actor, actor?.data].some(part => part && (part.is_deleted === true || part.isPortalActive === false ||
     unavailable.has(emailKey(part.status)) || unavailable.has(emailKey(part.accountAccessStatus))));
@@ -31,7 +45,7 @@ function isSynthetic(company) {
 }
 
 async function optionalRecord(entity, id) {
-  try { return await entity.get(id); }
+  try { return await retryRead(() => entity.get(id)); }
   catch (error) {
     if (httpStatus(error) === 404) return null;
     throw error;
@@ -54,24 +68,30 @@ async function withLease(entity, id, key, until, ttl, clock, work) {
 }
 
 async function getConfig(entities) {
-  const configs = await entities.MonthlyDocumentReminderSettings.filter({ key: CONFIG_KEY }, 'id', 2);
+  const configs = await retryRead(() => entities.MonthlyDocumentReminderSettings.filter({ key: CONFIG_KEY }, 'id', 2));
   return configs.length === 1 ? configs[0] : null;
 }
 
 async function reviewedProfile(entities, companyId, today) {
-  const rows = await entities.FiscalProfile.filter({ company_id: companyId, active: true, profileStatus: 'validado_asesor' }, '-effectiveFrom', 20);
+  const rows = await retryRead(() => entities.FiscalProfile.filter({ company_id: companyId, active: true, profileStatus: 'validado_asesor' }, '-effectiveFrom', 20));
   return rows.find(row => row.company_id === companyId &&
     (!row.effectiveFrom || row.effectiveFrom <= today) && (!row.fiscalYear || Number(row.fiscalYear) === Number(today.slice(0, 4))));
 }
 
 const stateKey = reminder => (reminder.demo ? 'demo:' : '') + reminder.period;
 
-async function reminderState(entities, company, reminder) {
-  const key = { company_id: company.id, period_key: stateKey(reminder) };
-  const existing = await entities.MonthlyDocumentReminder.filter(key, 'id', 2);
+async function findState(entities, companyId, period) {
+  const key = { company_id: companyId, period_key: period };
+  const existing = await retryRead(() => entities.MonthlyDocumentReminder.filter(key, 'id', 2));
   if (existing.length > 1) throw Error('Duplicate reminder state');
-  return existing[0] ?? await entities.MonthlyDocumentReminder.create({
-    ...key, kind: reminder.demo ? 'demo' : 'regular', reminder, email_status: 'pending', popup_user_ids: [], notification_user_ids: [],
+  return existing[0] ?? null;
+}
+
+async function reminderState(entities, company, reminder) {
+  const key = stateKey(reminder);
+  return await findState(entities, company.id, key) ?? await entities.MonthlyDocumentReminder.create({
+    company_id: company.id, period_key: key, kind: reminder.demo ? 'demo' : 'regular',
+    reminder, email_status: 'pending', popup_user_ids: [], notification_user_ids: [],
   });
 }
 
@@ -96,7 +116,7 @@ async function ensureNotification(entities, company, user, state, reminder) {
   const notified = state.notification_user_ids ?? [];
   if (notified.includes(user.id)) return;
   const key = { company_id: company.id, destinatario_email: user.email, monthly_document_reminder_key: stateKey(reminder) };
-  const prior = await entities.Notification.filter(key, 'id', 1);
+  const prior = await retryRead(() => entities.Notification.filter(key, 'id', 1));
   if (!prior.length) {
     await entities.Notification.create({
       ...key,
@@ -143,7 +163,7 @@ async function dispatchCompany(entities, company, users, reminder, send, clock) 
     if (!current || (reminder.demo ? !isDemoCompany(current) : isSynthetic(current))) return 'not_eligible';
     if (reminder.includeBank && (current.regimen_fiscal !== company.regimen_fiscal || current.nif_cif !== company.nif_cif)) return 'pending';
     const ids = [...new Set(users.map(user => user.id))];
-    const persisted = await entities.User.filter({ id: { $in: ids } }, 'id', ids.length + 1);
+    const persisted = await retryRead(() => entities.User.filter({ id: { $in: ids } }, 'id', ids.length + 1));
     const clients = activeCompanyUsers(current, persisted);
     if (!clients.length) return 'not_eligible';
     const state = await reminderState(entities, current, reminder);
@@ -162,14 +182,18 @@ function demoDay(today) {
 async function claimPopup(entities, user, company, today, clock) {
   if (!activeCompanyUsers(company, [user]).length) return failed('Empresa no disponible.', 404);
   let reminder = null;
+  const empty = () => json({ ok: true, companyId: company.id, reminder: null });
   if (isDemoCompany(company)) {
-    const demos = await entities.MonthlyDocumentReminder.filter({ company_id: company.id, kind: 'demo' }, '-created_date', 1);
+    const demos = await retryRead(() => entities.MonthlyDocumentReminder.filter({ company_id: company.id, kind: 'demo' }, '-created_date', 1));
+    if (demos[0]?.popup_user_ids?.includes(user.id)) return empty();
     reminder = demos[0]?.reminder ?? null;
   } else if (!isSynthetic(company) && Number(today.slice(-2)) >= 3 && (await getConfig(entities))?.enabled === true) {
+    const period = getMonthlyReminder(today, company, null)?.period;
+    if (!period || (await findState(entities, company.id, period))?.popup_user_ids?.includes(user.id)) return empty();
     const profile = await reviewedProfile(entities, company.id, today);
     reminder = getMonthlyReminder(today, company, profile);
   }
-  if (!reminder) return json({ ok: true, companyId: company.id, reminder: null });
+  if (!reminder) return empty();
   const result = await withCompanyLock(entities, company.id, clock, async () => {
     const state = await reminderState(entities, company, reminder);
     const seen = state.popup_user_ids ?? [];
@@ -192,7 +216,7 @@ async function runSweep(entities, today, clock, send) {
     const sameDay = current.batch_date === today;
     if (sameDay && current.complete === true) return { state: 'done' };
     const cursor = sameDay ? current.batch_cursor : '';
-    const assigned = await entities.User.filter({ role: 'user', ...(cursor ? { id: { $gt: cursor } } : {}) }, 'id', BATCH_SIZE);
+    const assigned = await retryRead(() => entities.User.filter({ role: 'user', ...(cursor ? { id: { $gt: cursor } } : {}) }, 'id', BATCH_SIZE));
     const groups = new Map();
     for (const user of assigned) {
       const companyId = user.company_id || user.data?.company_id;
@@ -228,7 +252,7 @@ async function runSweep(entities, today, clock, send) {
 export async function handleMonthlyDocumentReminders({ request, makeClient, clock = Date.now, sendEmail }) {
   if (request.method !== 'POST') return failed('Método no permitido.', 405);
   const sdk = makeClient(request);
-  const actor = await sdk.auth.me().catch(error => {
+  const actor = await retryRead(() => sdk.auth.me()).catch(error => {
     if (httpStatus(error) === 401 || httpStatus(error) === 403) return null;
     throw error;
   });
@@ -253,7 +277,7 @@ export async function handleMonthlyDocumentReminders({ request, makeClient, cloc
   if (!company || company.id !== body.companyId || company.activa === false) return failed('Empresa no disponible.', 404);
   if (body.action === 'claim_popup') return claimPopup(entities, currentUser, company, today, clock);
   if (!isDemoCompany(company)) return failed('La prueba solo está disponible para la empresa ficticia autorizada.', 403);
-  const clients = await entities.User.filter({ email: DEMO_MAILBOX }, 'id', 2);
+  const clients = await retryRead(() => entities.User.filter({ email: DEMO_MAILBOX }, 'id', 2));
   if (clients.length !== 1 || !activeCompanyUsers(company, clients).length || normalizeMailbox(company.email) !== DEMO_MAILBOX) {
     return failed('La cuenta ficticia no está vinculada a la empresa de prueba.', 409);
   }
