@@ -119,7 +119,7 @@ async function reviewedProfile(entities, companyId, today) {
     (!row.effectiveFrom || row.effectiveFrom <= today) && (!row.fiscalYear || Number(row.fiscalYear) === Number(today.slice(0, 4))));
 }
 
-const stateKey = reminder => (reminder.profileDemo ? 'profile-test:' : reminder.demo ? 'demo:' : '') + reminder.period;
+const stateKey = reminder => (reminder.emailOnly ? 'profile-email-test:' : reminder.profileDemo ? 'profile-test:' : reminder.demo ? 'demo:' : '') + reminder.period;
 
 async function findState(entities, companyId, period) {
   const key = { company_id: companyId, period_key: period };
@@ -131,7 +131,8 @@ async function findState(entities, companyId, period) {
 async function reminderState(entities, company, reminder) {
   const key = stateKey(reminder);
   return await findState(entities, company.id, key) ?? await entities.MonthlyDocumentReminder.create({
-    company_id: company.id, period_key: key, kind: reminder.profileDemo ? 'profile_demo' : reminder.demo ? 'demo' : 'regular',
+    company_id: company.id, period_key: key,
+    kind: reminder.emailOnly ? 'profile_email_test' : reminder.profileDemo ? 'profile_demo' : reminder.demo ? 'demo' : 'regular',
     reminder, email_status: 'pending', popup_user_ids: [], notification_user_ids: [],
   });
 }
@@ -204,8 +205,9 @@ async function deliverMail(entities, company, state, reminder, send, clock) {
   if (!to) return 'no_email';
   const message = monthlyReminderEmail(company.razon_social || company.nombre_comercial || 'Empresa', reminder);
   await entities.MonthlyDocumentReminder.update(state.id, { email_status: 'reserved', email_requested_at: new Date(clock()).toISOString() });
+  let receipt;
   try {
-    const receipt = await send({ to, from_name: 'Taxea Strategies', category: 'transactional', subject: message.subject, body: message.html, text: message.text });
+    receipt = await send({ to, subject: message.subject, html: message.html, text: message.text }, `taxea-document-reminder/${company.id}/${stateKey(reminder)}`);
     if (receipt?.error || receipt?.success === false) {
       const error = Error('Provider rejected reminder');
       Object.assign(error, { status: 422 });
@@ -213,12 +215,14 @@ async function deliverMail(entities, company, state, reminder, send, clock) {
     }
   } catch (error) {
     const status = httpStatus(error);
-    const next = status === 429 ? 'pending' : status >= 400 && status < 500 && status !== 408 ? 'rejected' : 'uncertain';
+    const retryable = status === 429 || error?.code === 'reminder_mail_not_configured';
+    const next = retryable ? 'pending' : status >= 400 && status < 500 && status !== 408 ? 'rejected' : 'uncertain';
     await entities.MonthlyDocumentReminder.update(state.id, { email_status: next }).catch(() => {});
     return next;
   }
   await entities.MonthlyDocumentReminder.update(state.id, {
     email_status: 'sent', email_completed_at: new Date(clock()).toISOString(),
+    ...(allowedId(receipt?.providerId) ? { email_provider_id: receipt.providerId } : {}),
   }).catch(() => {});
   return 'sent';
 }
@@ -238,7 +242,9 @@ async function dispatchCompany(entities, company, users, reminder, send, clock) 
       if (clients.length !== 1 || !isProfileTest(config, current, clients[0], canaryDate(new Date(clock())))) return 'not_eligible';
     }
     const state = await reminderState(entities, current, reminder);
-    for (const user of clients) await ensureNotification(entities, current, user, state, reminder);
+    if (!reminder.emailOnly) {
+      for (const user of clients) await ensureNotification(entities, current, user, state, reminder);
+    }
     return deliverMail(entities, current, state, reminder, send, clock);
   });
 }
@@ -329,7 +335,7 @@ async function runSweep(entities, today, clock, send) {
   return json({ ok: true, ...(run ?? { state: 'running' }) });
 }
 
-export async function handleMonthlyDocumentReminders({ request, makeClient, clock = Date.now, sendEmail }) {
+export async function handleMonthlyDocumentReminders({ request, makeClient, clock = Date.now, sendEmail: send }) {
   if (request.method !== 'POST') return failed('Método no permitido.', 405);
   const sdk = makeClient(request);
   const actor = await retryRead(() => sdk.auth.me()).catch(error => {
@@ -339,11 +345,11 @@ export async function handleMonthlyDocumentReminders({ request, makeClient, cloc
   if (!allowedId(actor?.id) || isDisabled(actor)) return failed('Inicia sesión.', 401);
   const body = await request.json().catch(() => null);
   const notificationAction = notificationActions.has(body?.action);
-  if (!notificationAction && !['claim_popup', 'demo', 'profile_demo', 'scheduled_dispatch'].includes(body?.action)) return failed('Solicitud no válida.', 400);
+  const profileTestAction = ['profile_demo', 'profile_email_test'].includes(body?.action);
+  if (!notificationAction && !profileTestAction && !['claim_popup', 'demo', 'scheduled_dispatch'].includes(body?.action)) return failed('Solicitud no válida.', 400);
   const { entities } = sdk.asServiceRole;
   const currentUser = await optionalRecord(entities.User, actor.id);
   const today = canaryDate(new Date(clock()));
-  const send = sendEmail ?? (input => sdk.asServiceRole.integrations.Core.SendEmail(input));
   if (body.action === 'scheduled_dispatch') {
     const virtual = !currentUser && actor.is_service === true && /^service\+[a-f0-9-]+@no-reply\.base44\.com$/i.test(actor.email || '');
     // Base44 manual workflow runs may execute under the operator's app user.
@@ -358,14 +364,14 @@ export async function handleMonthlyDocumentReminders({ request, makeClient, cloc
   }
   if (!currentUser || currentUser.id !== actor.id || isDisabled(currentUser) ||
       emailKey(currentUser.email) !== emailKey(actor.email) || !allowedId(body.companyId)) return failed('Acceso no disponible.', 403);
-  if (['demo', 'profile_demo'].includes(body.action) && !adminRoles.has(currentUser.role)) return failed('Prueba reservada a administración.', 403);
+  if ((profileTestAction || body.action === 'demo') && !adminRoles.has(currentUser.role)) return failed('Prueba reservada a administración.', 403);
   if ((notificationAction || body.action === 'claim_popup') && currentUser.role !== 'user') return failed('Aviso reservado a la cuenta de cliente.', 403);
 
   const company = await optionalRecord(entities.Company, body.companyId);
   if (!company || company.id !== body.companyId || company.activa === false) return failed('Empresa no disponible.', 404);
   if (notificationAction) return companyNotifications(entities, currentUser, company, body.action, body.notificationId);
   if (body.action === 'claim_popup') return claimPopup(entities, currentUser, company, today, clock);
-  if (body.action === 'profile_demo') {
+  if (profileTestAction) {
     const config = await getConfig(entities);
     if (!allowedId(config?.test_user_id) || normalizeMailbox(config.test_recipient) !== normalizeMailbox(currentUser.email)) {
       return failed('Perfil de prueba no autorizado.', 403);
@@ -377,7 +383,9 @@ export async function handleMonthlyDocumentReminders({ request, makeClient, cloc
     const profile = await reviewedProfile(entities, company.id, today);
     const reminder = getMonthlyReminder(config.starts_on, company, profile);
     if (!reminder) return failed('La fecha de prueba no está disponible.', 422);
-    const delivery = await dispatchCompany(entities, company, [testUser], { ...reminder, demo: true, profileDemo: true }, send, clock);
+    const delivery = await dispatchCompany(entities, company, [testUser], {
+      ...reminder, demo: true, profileDemo: true, emailOnly: body.action === 'profile_email_test',
+    }, send, clock);
     if (!delivery) return failed('Ya hay una prueba en curso.', 409, 'delivery_busy');
     return json({ ok: true, delivery, period: reminder.period, includeBank: reminder.includeBank });
   }

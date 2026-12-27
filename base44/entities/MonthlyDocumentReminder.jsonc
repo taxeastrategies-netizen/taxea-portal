@@ -4,11 +4,12 @@
   "properties": {
     "company_id": { "type": "string" },
     "period_key": { "type": "string" },
-    "kind": { "type": "string", "enum": ["regular", "demo", "profile_demo"] },
+    "kind": { "type": "string", "enum": ["regular", "demo", "profile_demo", "profile_email_test"] },
     "reminder": { "type": "object", "additionalProperties": true },
     "email_status": { "type": "string", "enum": ["pending", "reserved", "sent", "rejected", "uncertain"] },
     "email_requested_at": { "type": "string" },
     "email_completed_at": { "type": "string" },
+    "email_provider_id": { "type": "string" },
     "popup_user_ids": { "type": "array", "items": { "type": "string" } },
     "notification_user_ids": { "type": "array", "items": { "type": "string" } }
   },

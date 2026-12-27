@@ -1,9 +1,13 @@
 import { createClientFromRequest } from 'npm:@base44/sdk@0.8.53';
 import { handleMonthlyDocumentReminders, httpStatus } from './delivery.mjs';
+import { sendReminderEmail } from './transport.mjs';
 
 export default async function (request: Request): Promise<Response> {
   try {
-    return await handleMonthlyDocumentReminders({ request, makeClient: createClientFromRequest });
+    return await handleMonthlyDocumentReminders({
+      request, makeClient: createClientFromRequest,
+      sendEmail: (message, key) => sendReminderEmail(message, key, Deno.env.get('RESEND_API_KEY')),
+    });
   } catch (error) {
     const status = httpStatus(error) || 500;
     console.error('monthly_document_reminder_error', { status });

@@ -6,7 +6,9 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
 const DATE_FORMAT = new Intl.DateTimeFormat('es-ES', { dateStyle: 'long', timeZone: 'UTC' });
+const CANARY_DAY = new Intl.DateTimeFormat('es-ES', { dateStyle: 'short', timeZone: 'Atlantic/Canary' });
 const OPEN_DIALOG = '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], dialog[open]';
+const noticeKey = (companyId, reminder) => `${companyId}:${reminder.demo ? 'demo' : 'regular'}:${reminder.period}`;
 
 function displayDate(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
@@ -87,8 +89,21 @@ export function MonthlyDocumentReminderNotice({ reminder, onDismiss }) {
 // AppLayout mounts a distinct receiver for each user and company.
 export default function MonthlyDocumentReminderReceiver({ companyId, enabled = true }) {
   const [notice, setNotice] = useState(null);
+  const [day, setDay] = useState(() => CANARY_DAY.format(new Date()));
   const inFlight = useRef(null);
   const dismissed = useRef(null);
+
+  useEffect(() => {
+    if (!companyId || !enabled) return;
+    const refreshDay = () => setDay(CANARY_DAY.format(new Date()));
+    refreshDay();
+    const timer = window.setInterval(refreshDay, 60_000);
+    document.addEventListener('visibilitychange', refreshDay);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', refreshDay);
+    };
+  }, [companyId, enabled]);
 
   useEffect(() => {
     if (!companyId || !enabled) return;
@@ -99,6 +114,7 @@ export default function MonthlyDocumentReminderReceiver({ companyId, enabled = t
     let retryCount = 0;
     let ready = null;
     const observer = new MutationObserver(schedule);
+    const requestKey = `${companyId}:${day}`;
 
     function blocked() {
       return document.visibilityState !== 'visible' || Boolean(document.querySelector(OPEN_DIALOG));
@@ -129,16 +145,16 @@ export default function MonthlyDocumentReminderReceiver({ companyId, enabled = t
       requesting = true;
       try {
         // Share the same request if StrictMode or the layout restarts the effect.
-        if (inFlight.current?.companyId !== companyId) {
+        if (inFlight.current?.key !== requestKey) {
           const promise = base44.functions.invoke('monthlyDocumentReminders', { action: 'claim_popup', companyId });
-          inFlight.current = { companyId, promise };
+          inFlight.current = { key: requestKey, promise };
         }
         const response = await inFlight.current.promise;
         if (!active) return;
         const payload = response?.data ?? response;
         const reminder = payload?.reminder;
         if (payload?.ok !== true || payload.companyId !== companyId || !reminder?.period || !reminder?.monthLabel ||
-            dismissed.current === `${companyId}:${reminder.period}`) {
+            dismissed.current === noticeKey(companyId, reminder)) {
           stop();
           return;
         }
@@ -163,12 +179,12 @@ export default function MonthlyDocumentReminderReceiver({ companyId, enabled = t
     document.addEventListener('visibilitychange', schedule);
     schedule();
     return stop;
-  }, [companyId, enabled]);
+  }, [companyId, enabled, day]);
 
   const activeNotice = enabled && notice?.companyId === companyId ? notice.reminder : null;
   return (
     <MonthlyDocumentReminderNotice reminder={activeNotice} onDismiss={() => {
-      dismissed.current = `${companyId}:${activeNotice.period}`;
+      dismissed.current = noticeKey(companyId, activeNotice);
       setNotice(null);
     }} />
   );
