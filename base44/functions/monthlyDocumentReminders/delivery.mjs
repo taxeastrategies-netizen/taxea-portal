@@ -318,7 +318,14 @@ export async function handleMonthlyDocumentReminders({ request, makeClient, cloc
   const send = sendEmail ?? (input => sdk.asServiceRole.integrations.Core.SendEmail(input));
   if (body.action === 'scheduled_dispatch') {
     const virtual = !currentUser && actor.is_service === true && /^service\+[a-f0-9-]+@no-reply\.base44\.com$/i.test(actor.email || '');
-    if (!virtual) return failed('La automatización requiere identidad de servicio.', 403);
+    // Base44 manual workflow runs may execute under the operator's app user.
+    // Re-check the stored role and apply the same start date and delivery gates.
+    const operator = currentUser?.id === actor.id && adminRoles.has(currentUser.role) && !isDisabled(currentUser) &&
+      normalizeMailbox(currentUser.email) && normalizeMailbox(currentUser.email) === normalizeMailbox(actor.email);
+    if (!virtual && !operator) {
+      console.info('monthly_reminder_dispatch_denied', { registered: Boolean(currentUser), service: actor.is_service === true });
+      return failed('La automatización requiere un operador autorizado.', 403);
+    }
     return runSweep(entities, today, clock, send);
   }
   if (!currentUser || currentUser.id !== actor.id || isDisabled(currentUser) ||
