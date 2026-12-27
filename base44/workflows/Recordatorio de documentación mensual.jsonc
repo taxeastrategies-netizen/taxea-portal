@@ -1,0 +1,47 @@
+{
+  "name": "Recordatorio de documentaci\u00f3n mensual",
+  "description": "Comienza el d\u00eda 3. Completa por lotes los avisos pendientes hasta el d\u00eda 8 con horario de Canarias.",
+  "trigger": {
+    "condition": null,
+    "config": {
+      "trigger_type": "scheduled",
+      "events": [],
+      "schedule_mode": "recurring",
+      "cron_expression": "0,15,30,45 8-20 3-8 * *",
+      "one_time_date": null,
+      "timezone": "Atlantic/Canary",
+      "interval_value": null,
+      "interval_unit": null,
+      "interval_anchor": null,
+      "ends_type": "never",
+      "ends_on_date": null,
+      "ends_after_count": null
+    }
+  },
+  "definition": {
+    "document": {
+      "dsl": "1.0.0",
+      "name": "recordatorio_documentacion_mensual",
+      "version": "1.0",
+      "namespace": "base44"
+    },
+    "do": [
+      {
+        "avisar_clientes": {
+          "call": "invoke_backend_function",
+          "with": {
+            "function_name": "monthlyDocumentReminders",
+            "args": {
+              "action": "scheduled_dispatch"
+            }
+          },
+          "then": "end",
+          "x-base44": {
+            "title": "Procesar avisos mensuales",
+            "description": "Solo empresas de clientes activos y avisos pendientes"
+          }
+        }
+      }
+    ]
+  }
+}
