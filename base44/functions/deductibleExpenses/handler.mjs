@@ -9,6 +9,25 @@ const json = (body, status = 200) => Response.json(body, { status, headers });
 const fail = (error, status) => json({ ok: false, error }, status);
 const lower = value => (typeof value === 'string' ? value.trim().toLowerCase() : '');
 const isValidId = value => typeof value === 'string' && ID.test(value);
+export const httpStatus = error => Number(error?.response?.status ?? error?.status ?? 0);
+
+async function retryRead(operation) {
+  const backoff = [350, 800, 1500];
+  for (const delay of backoff) {
+    try {
+      return await operation();
+    } catch (error) {
+      if (httpStatus(error) !== 429) throw error;
+      const wrapper = error?.response?.headers ?? error?.headers;
+      const retryAfter = wrapper?.get?.('retry-after') ?? wrapper?.['retry-after'];
+      const minimum = Number.isFinite(Number(retryAfter)) ? Math.min(Number(retryAfter) * 1000, 2500) : 0;
+      const jitter = Math.floor(Math.random() * 150);
+      await new Promise(resolve => setTimeout(resolve, Math.max(minimum, delay) + jitter));
+    }
+  }
+  return operation();
+}
+
 const isDisabled = user => [user, user?.data].some(data => data && (
   data.is_deleted === true || data.isPortalActive === false ||
   ['eliminado', 'bloqueado', 'suspendido', 'deleted', 'blocked', 'disabled', 'suspended']
@@ -23,8 +42,8 @@ function canOpenCompany(company, user, admin) {
 }
 
 function optionalRecord(entity, id) {
-  return entity.get(id).catch(error => {
-    if (Number(error?.status ?? error?.response?.status) === 404) return null;
+  return retryRead(() => entity.get(id)).catch(error => {
+    if (httpStatus(error) === 404) return null;
     throw error;
   });
 }
@@ -48,9 +67,9 @@ function pdfSummary(asset, uploadedAt) {
 
 async function loadProfile(entities, company, now, activityId) {
   const [profiles, activities, models] = await Promise.all([
-    entities.FiscalProfile.filter({ company_id: company.id, active: true }, '-effectiveFrom', 100),
-    entities.FiscalActivity.filter({ company_id: company.id }, 'name', 200),
-    entities.TaxModel.filter({ companyId: company.id, activo: true, codigo: { $in: ['130', '131', '200'] } }, 'codigo', 24),
+    retryRead(() => entities.FiscalProfile.filter({ company_id: company.id, active: true }, '-effectiveFrom', 100)),
+    retryRead(() => entities.FiscalActivity.filter({ company_id: company.id }, 'name', 200)),
+    retryRead(() => entities.TaxModel.filter({ companyId: company.id, activo: true, codigo: { $in: ['130', '131', '200'] } }, 'codigo', 24)),
   ]);
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Atlantic/Canary' }).format(now);
   return currentExpenseProfile({ company, profiles, activities, models, today, activityId });
@@ -60,7 +79,10 @@ export async function handleDeductibleExpenses({ request, makeClient, now = () =
   if (request.method !== 'POST') return fail('Método no permitido.', 405);
   if (!/^Bearer \S{1,16000}$/.test(request.headers.get('Authorization') || '')) return fail('Inicia sesión.', 401);
   const client = makeClient(request);
-  const user = await client.auth.me().catch(() => null);
+  const user = await retryRead(() => client.auth.me()).catch(error => {
+    if ([401, 403].includes(httpStatus(error))) return null;
+    throw error;
+  });
   if (!user?.id) return fail('Inicia sesión.', 401);
   if (isDisabled(user)) return fail('Acceso al portal no disponible.', 403);
   const body = await request.json().catch(() => null);
