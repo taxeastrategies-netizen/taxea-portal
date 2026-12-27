@@ -51,10 +51,8 @@
     "create": {
       "$or": [
         {
-          "$and": [
-            { "data.company_id": "{{user.data.company_id}}" },
-            { "data.destinatario_email": "{{user.email}}" }
-          ]
+          "data.company_id": "{{user.data.company_id}}",
+          "data.destinatario_email": "{{user.email}}"
         },
         {
           "user_condition": {
@@ -76,10 +74,8 @@
     "read": {
       "$or": [
         {
-          "$and": [
-            { "data.company_id": "{{user.data.company_id}}" },
-            { "data.destinatario_email": "{{user.email}}" }
-          ]
+          "data.company_id": "{{user.data.company_id}}",
+          "data.destinatario_email": "{{user.email}}"
         },
         {
           "user_condition": {
@@ -101,10 +97,8 @@
     "update": {
       "$or": [
         {
-          "$and": [
-            { "data.company_id": "{{user.data.company_id}}" },
-            { "data.destinatario_email": "{{user.email}}" }
-          ]
+          "data.company_id": "{{user.data.company_id}}",
+          "data.destinatario_email": "{{user.email}}"
         },
         {
           "user_condition": {
@@ -126,10 +120,8 @@
     "delete": {
       "$or": [
         {
-          "$and": [
-            { "data.company_id": "{{user.data.company_id}}" },
-            { "data.destinatario_email": "{{user.email}}" }
-          ]
+          "data.company_id": "{{user.data.company_id}}",
+          "data.destinatario_email": "{{user.email}}"
         },
         {
           "user_condition": {

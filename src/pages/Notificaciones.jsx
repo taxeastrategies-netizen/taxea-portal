@@ -22,20 +22,46 @@ const TIPO_CONFIG = {
 };
 
 export default function Notificaciones() {
-  const { user } = useOutletContext() || {};
-  const queryClient=useQueryClient(),queryKey=['notifications',user?.email||'anonymous'];
-  const query=useQuery({queryKey,enabled:!!user?.email,queryFn:()=>base44.entities.Notification.filter({destinatario_email:user.email},'-created_date',100),staleTime:30000,retry:1});
+  const { user, company, loadingCompany } = useOutletContext() || {};
+  const scopedCompany = user?.role === 'user' && user?.isPortalActive !== false ? company?.id : null;
+  const queryClient = useQueryClient();
+  const queryKey = ['notifications', user?.email || 'anonymous', scopedCompany || 'native'];
+
+  async function scopedNotifications(action, notificationId) {
+    const { data } = await base44.functions.invoke('monthlyDocumentReminders', {
+      action, companyId: scopedCompany, ...(notificationId ? { notificationId } : {}),
+    });
+    if (data?.ok !== true || data.companyId !== scopedCompany) throw new Error('No se pudieron actualizar los avisos.');
+    return data.notifications;
+  }
+
+  const query = useQuery({
+    queryKey,
+    enabled: Boolean(user?.email) && !(user.role === 'user' && loadingCompany),
+    queryFn: () => scopedCompany
+      ? scopedNotifications('list_notifications')
+      : base44.entities.Notification.filter({ destinatario_email: user.email }, '-created_date', 100),
+    staleTime: 30000,
+    retry: 1,
+  });
   const notifs=query.data||[],loading=query.isPending&&query.fetchStatus==='fetching';
   const [filter, setFilter] = useState('all'); // all | unread | read
   const [busy,setBusy]=useState(false),[actionError,setError]=useState('');
   const error=actionError||(query.isError?'No se pudieron actualizar las notificaciones. Se conserva la última información disponible.':'');
-  const flight=useRef(false),identity=useRef(user?.email);
-  useEffect(()=>{identity.current=user?.email;return()=>{identity.current=null;};},[user?.email]);
-  const scope=user?.email;
-  const deleteMutation=useMutation({mutationKey:['notification-delete',scope],...notificationDeleteOptions({queryClient,queryKey,persist:id=>base44.entities.Notification.delete(id),isCurrent:()=>identity.current===scope})});
+  const scope = `${user?.id || user?.email || 'anonymous'}:${scopedCompany || 'native'}`;
+  const flight=useRef(false),identity=useRef(scope);
+  useEffect(()=>{identity.current=scope;return()=>{identity.current=null;};},[scope]);
+  const deleteMutation=useMutation({mutationKey:['notification-delete',scope],...notificationDeleteOptions({
+    queryClient, queryKey,
+    persist: id => scopedCompany ? scopedNotifications('delete_notification', id) : base44.entities.Notification.delete(id),
+    isCurrent: () => identity.current === scope,
+  })});
 
   const load=()=>{setError('');return query.refetch();};
-  const readMutation=useMutation({mutationKey:['notification-read',user?.email],...notificationReadOptions({queryClient,queryKey,persist:id=>base44.entities.Notification.update(id,{leida:true})})});
+  const readMutation=useMutation({mutationKey:['notification-read',scope],...notificationReadOptions({
+    queryClient, queryKey,
+    persist: id => scopedCompany ? scopedNotifications('mark_notification_read', id) : base44.entities.Notification.update(id,{leida:true}),
+  })});
 
   const markRead = async (ids) => {
     if(flight.current)return;flight.current=true;setBusy(true);setError('');

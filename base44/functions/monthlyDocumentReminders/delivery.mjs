@@ -6,6 +6,7 @@ const DEMO_MAILBOX = 'taxeastrategies+qa-recc-2026@gmail.com';
 const CONFIG_KEY = 'document_reminders';
 const OCR_PATH = '/tax-accounting/lector-gastos';
 const BATCH_SIZE = 12;
+const notificationActions = new Set(['list_notifications', 'mark_notification_read', 'delete_notification']);
 const allowedId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 const emailKey = value => String(value ?? '').trim().toLowerCase();
 const adminRoles = new Set(['admin', 'super_admin']);
@@ -169,6 +170,32 @@ async function ensureNotification(entities, company, user, state, reminder) {
   state.notification_user_ids = recipients;
 }
 
+async function companyNotifications(entities, user, company, action, id) {
+  if (!(await eligibleCompanyUsers(entities, company, [user])).length) {
+    return failed('Empresa no disponible.', 404);
+  }
+  const scope = { company_id: company.id, destinatario_email: user.email };
+  if (action === 'list_notifications') {
+    const records = await retryRead(() => entities.Notification.filter(scope, '-created_date', 100));
+    const notifications = records.filter(row => row.company_id === company.id && row.destinatario_email === user.email)
+      .map(({ id, titulo, mensaje, tipo, leida, url_referencia, created_date }) =>
+        ({ id, titulo, mensaje, tipo, leida, url_referencia, created_date }));
+    return json({ ok: true, companyId: company.id, notifications });
+  }
+  if (!allowedId(id)) return failed('Notificación no válida.', 400);
+  const query = { ...scope, id };
+  const records = await retryRead(() => entities.Notification.filter(query, 'id', 1));
+  if (!records.some(row => row.id === id && row.company_id === company.id && row.destinatario_email === user.email)) {
+    return failed('Notificación no disponible.', 404);
+  }
+  if (action === 'mark_notification_read') {
+    await entities.Notification.updateMany(query, { $set: { leida: true } });
+  } else {
+    await entities.Notification.deleteMany(query);
+  }
+  return json({ ok: true, companyId: company.id });
+}
+
 async function deliverMail(entities, company, state, reminder, send, clock) {
   const prior = state.email_status;
   if (prior === 'sent') return 'already_sent';
@@ -178,7 +205,7 @@ async function deliverMail(entities, company, state, reminder, send, clock) {
   const message = monthlyReminderEmail(company.razon_social || company.nombre_comercial || 'Empresa', reminder);
   await entities.MonthlyDocumentReminder.update(state.id, { email_status: 'reserved', email_requested_at: new Date(clock()).toISOString() });
   try {
-    const receipt = await send({ to, from_name: 'Taxea Strategies', subject: message.subject, body: message.html, text: message.text });
+    const receipt = await send({ to, from_name: 'Taxea Strategies', category: 'transactional', subject: message.subject, body: message.html, text: message.text });
     if (receipt?.error || receipt?.success === false) {
       const error = Error('Provider rejected reminder');
       Object.assign(error, { status: 422 });
@@ -311,7 +338,8 @@ export async function handleMonthlyDocumentReminders({ request, makeClient, cloc
   });
   if (!allowedId(actor?.id) || isDisabled(actor)) return failed('Inicia sesión.', 401);
   const body = await request.json().catch(() => null);
-  if (!body || !['claim_popup', 'demo', 'profile_demo', 'scheduled_dispatch'].includes(body.action)) return failed('Solicitud no válida.', 400);
+  const notificationAction = notificationActions.has(body?.action);
+  if (!notificationAction && !['claim_popup', 'demo', 'profile_demo', 'scheduled_dispatch'].includes(body?.action)) return failed('Solicitud no válida.', 400);
   const { entities } = sdk.asServiceRole;
   const currentUser = await optionalRecord(entities.User, actor.id);
   const today = canaryDate(new Date(clock()));
@@ -331,10 +359,11 @@ export async function handleMonthlyDocumentReminders({ request, makeClient, cloc
   if (!currentUser || currentUser.id !== actor.id || isDisabled(currentUser) ||
       emailKey(currentUser.email) !== emailKey(actor.email) || !allowedId(body.companyId)) return failed('Acceso no disponible.', 403);
   if (['demo', 'profile_demo'].includes(body.action) && !adminRoles.has(currentUser.role)) return failed('Prueba reservada a administración.', 403);
-  if (body.action === 'claim_popup' && currentUser.role !== 'user') return failed('Aviso reservado a la cuenta de cliente.', 403);
+  if ((notificationAction || body.action === 'claim_popup') && currentUser.role !== 'user') return failed('Aviso reservado a la cuenta de cliente.', 403);
 
   const company = await optionalRecord(entities.Company, body.companyId);
   if (!company || company.id !== body.companyId || company.activa === false) return failed('Empresa no disponible.', 404);
+  if (notificationAction) return companyNotifications(entities, currentUser, company, body.action, body.notificationId);
   if (body.action === 'claim_popup') return claimPopup(entities, currentUser, company, today, clock);
   if (body.action === 'profile_demo') {
     const config = await getConfig(entities);
