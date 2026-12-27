@@ -304,27 +304,19 @@ export function buildExpenseGuidePdf({ company = {}, profile = {}, guide = {}, l
   }));
 
   const textWidth = (width - 8) / 2;
-  const panels = rows.length ? [
-    [
-      { title: 'Comprueba cada partida', blocks: criteriaBlocks },
-      { title: 'Justificantes y casos específicos', blocks: [
-        { text: 'Abre la ficha de cada gasto en Taxea Portal para consultar sus requisitos, documentación y fuentes.' },
-        { text: 'Si el uso es mixto, identifica la parte profesional. En el caso de bienes duraderos, comprueba cuándo corresponde amortizar.' },
-      ] },
-    ],
-    [
-      ...(priorityBlocks.length ? [{ title: 'Puntos de revisión prioritaria', blocks: priorityBlocks }] : []),
-      ...(sourcesBlocks.length ? [{ title: 'Fuentes oficiales', blocks: sourcesBlocks }] : []),
-    ],
-  ] : [
-    [{ title: 'Por qué hace falta revisar la actividad', blocks: [
-      { text: printable(guide?.reason) || 'La guía todavía no contiene gastos para mostrar.' },
-      ...notes.map(text => ({ text })),
-    ] }],
-    sourcesBlocks.length ? [{ title: 'Fuentes oficiales', blocks: sourcesBlocks }] : [],
-  ];
+  const criteriaSection = { title: 'Comprueba cada partida', blocks: criteriaBlocks };
+  const documentationSection = { title: 'Justificantes y casos específicos', blocks: [
+    { text: 'Abre la ficha de cada gasto en Taxea Portal para consultar sus requisitos, documentación y fuentes.' },
+    { text: 'Si el uso es mixto, identifica la parte profesional. En el caso de bienes duraderos, comprueba cuándo corresponde amortizar.' },
+  ] };
+  const prioritySection = { title: 'Puntos de revisión prioritaria', blocks: priorityBlocks };
+  const sourcesSection = { title: 'Fuentes oficiales', blocks: sourcesBlocks };
+  const reviewSection = { title: 'Por qué hace falta revisar la actividad', blocks: [
+    { text: printable(guide?.reason) || 'La guía todavía no contiene gastos para mostrar.' },
+    ...notes.map(text => ({ text })),
+  ] };
 
-  const panelRows = groups => groups.flatMap(group => [
+  const panelRows = groups => groups.filter(group => group.blocks.length).flatMap(group => [
     { section: group.title, height: 10 },
     ...group.blocks.flatMap(item => {
       const label = wrap(item.label, textWidth, 9.3, 'bold');
@@ -338,7 +330,14 @@ export function buildExpenseGuidePdf({ company = {}, profile = {}, guide = {}, l
     }),
     { height: 3 },
   ]);
-  let panelColumns = panels.map(panelRows);
+  const panelHeight = columns => Math.max(...columns.map(col => col.reduce((sum, item) => sum + item.height, 0)));
+  const layouts = rows.length ? [
+    [[criteriaSection, documentationSection], [prioritySection, sourcesSection]],
+    [[criteriaSection, documentationSection, sourcesSection], [prioritySection]],
+    [[criteriaSection, sourcesSection], [prioritySection, documentationSection]],
+  ] : [[[reviewSection], [sourcesSection]]];
+  let panelColumns = layouts.map(layout => layout.map(panelRows))
+    .sort((left, right) => panelHeight(left) - panelHeight(right))[0];
 
   const notesPage = () => {
     header(rows.length ? 'Cómo aplicar la guía' : TITLE, 'FISCALIDAD Y CONTABILIDAD  /  CRITERIOS Y FUENTES');
@@ -356,9 +355,8 @@ export function buildExpenseGuidePdf({ company = {}, profile = {}, guide = {}, l
   };
 
   const gridBottom = rows.length ? grid() : 0;
-  const panelHeight = Math.max(...panelColumns.map(col => col.reduce((sum, item) => sum + item.height, 0)));
   let panelY = gridBottom + 6;
-  if (!rows.length || panelY + panelHeight > bottom) {
+  if (!rows.length || panelY + panelHeight(panelColumns) > bottom) {
     if (rows.length) doc.addPage();
     panelY = notesPage();
   }
