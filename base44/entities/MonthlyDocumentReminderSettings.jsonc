@@ -4,6 +4,10 @@
   "properties": {
     "key": { "type": "string", "enum": ["document_reminders"] },
     "enabled": { "type": "boolean", "default": false },
+    "starts_on": { "type": "string", "format": "date" },
+    "test_company_id": { "type": "string" },
+    "test_user_id": { "type": "string" },
+    "test_recipient": { "type": "string" },
     "batch_date": { "type": "string" },
     "batch_cursor": { "type": "string" },
     "complete": { "type": "boolean" },

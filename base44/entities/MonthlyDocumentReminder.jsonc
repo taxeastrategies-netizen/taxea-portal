@@ -4,7 +4,7 @@
   "properties": {
     "company_id": { "type": "string" },
     "period_key": { "type": "string" },
-    "kind": { "type": "string", "enum": ["regular", "demo"] },
+    "kind": { "type": "string", "enum": ["regular", "demo", "profile_demo"] },
     "reminder": { "type": "object", "additionalProperties": true },
     "email_status": { "type": "string", "enum": ["pending", "reserved", "sent", "rejected", "uncertain"] },
     "email_requested_at": { "type": "string" },

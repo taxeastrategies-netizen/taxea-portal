@@ -72,13 +72,53 @@ async function getConfig(entities) {
   return configs.length === 1 ? configs[0] : null;
 }
 
+function regularEnabled(config, today) {
+  const start = canaryDate(config?.starts_on ?? null);
+  return config?.enabled === true && start !== null && today >= start;
+}
+
+function isProfileTest(config, company, user, today) {
+  const start = canaryDate(config?.starts_on ?? null);
+  const recipient = normalizeMailbox(config?.test_recipient);
+  return Boolean(start && today < start && company?.id === config.test_company_id &&
+    user?.id === config.test_user_id && recipient && recipient === getReminderRecipient(company) &&
+    normalizeMailbox(company.owner_email) === normalizeMailbox(user.email));
+}
+
+async function selectedCompanyId(entities, user) {
+  if (!allowedId(user?.id) || user.role !== 'user' || isDisabled(user)) return '';
+  const assigned = [user.company_id, user.data?.company_id].filter(Boolean);
+  if (assigned.length) return allowedId(assigned[0]) && assigned.every(id => id === assigned[0]) ? assigned[0] : '';
+
+  // Legacy client profiles can have no saved selection. Use the same ownership
+  // boundary as the portal, but stop if there is more than one active company.
+  const mailbox = normalizeMailbox(user.email);
+  if (!mailbox) return '';
+  const candidates = await retryRead(() => entities.Company.filter({
+    owner_email: { $in: [...new Set([user.email, mailbox])] }, activa: { $ne: false },
+  }, 'id', 3));
+  const matches = candidates.filter(company => company.activa !== false && normalizeMailbox(company.owner_email) === mailbox);
+  return matches.length === 1 && allowedId(matches[0].id) ? matches[0].id : '';
+}
+
+async function eligibleCompanyUsers(entities, company, users) {
+  const members = [];
+  for (const user of users) {
+    if (await selectedCompanyId(entities, user) === company.id) {
+      // This projection only evaluates the existing permission. It does not change the user's company.
+      members.push({ ...user, company_id: company.id });
+    }
+  }
+  return activeCompanyUsers(company, members);
+}
+
 async function reviewedProfile(entities, companyId, today) {
   const rows = await retryRead(() => entities.FiscalProfile.filter({ company_id: companyId, active: true, profileStatus: 'validado_asesor' }, '-effectiveFrom', 20));
   return rows.find(row => row.company_id === companyId &&
     (!row.effectiveFrom || row.effectiveFrom <= today) && (!row.fiscalYear || Number(row.fiscalYear) === Number(today.slice(0, 4))));
 }
 
-const stateKey = reminder => (reminder.demo ? 'demo:' : '') + reminder.period;
+const stateKey = reminder => (reminder.profileDemo ? 'profile-test:' : reminder.demo ? 'demo:' : '') + reminder.period;
 
 async function findState(entities, companyId, period) {
   const key = { company_id: companyId, period_key: period };
@@ -90,7 +130,7 @@ async function findState(entities, companyId, period) {
 async function reminderState(entities, company, reminder) {
   const key = stateKey(reminder);
   return await findState(entities, company.id, key) ?? await entities.MonthlyDocumentReminder.create({
-    company_id: company.id, period_key: key, kind: reminder.demo ? 'demo' : 'regular',
+    company_id: company.id, period_key: key, kind: reminder.profileDemo ? 'profile_demo' : reminder.demo ? 'demo' : 'regular',
     reminder, email_status: 'pending', popup_user_ids: [], notification_user_ids: [],
   });
 }
@@ -160,12 +200,16 @@ async function dispatchCompany(entities, company, users, reminder, send, clock) 
   return withCompanyLock(entities, company.id, clock, async () => {
     // Re-read the destination and current membership under the lease before external delivery.
     const current = await optionalRecord(entities.Company, company.id);
-    if (!current || (reminder.demo ? !isDemoCompany(current) : isSynthetic(current))) return 'not_eligible';
+    if (!current || (reminder.demo && !reminder.profileDemo ? !isDemoCompany(current) : isSynthetic(current))) return 'not_eligible';
     if (reminder.includeBank && (current.regimen_fiscal !== company.regimen_fiscal || current.nif_cif !== company.nif_cif)) return 'pending';
     const ids = [...new Set(users.map(user => user.id))];
     const persisted = await retryRead(() => entities.User.filter({ id: { $in: ids } }, 'id', ids.length + 1));
-    const clients = activeCompanyUsers(current, persisted);
+    const clients = await eligibleCompanyUsers(entities, current, persisted);
     if (!clients.length) return 'not_eligible';
+    if (reminder.profileDemo) {
+      const config = await getConfig(entities);
+      if (clients.length !== 1 || !isProfileTest(config, current, clients[0], canaryDate(new Date(clock())))) return 'not_eligible';
+    }
     const state = await reminderState(entities, current, reminder);
     for (const user of clients) await ensureNotification(entities, current, user, state, reminder);
     return deliverMail(entities, current, state, reminder, send, clock);
@@ -180,18 +224,27 @@ function demoDay(today) {
 }
 
 async function claimPopup(entities, user, company, today, clock) {
-  if (!activeCompanyUsers(company, [user]).length) return failed('Empresa no disponible.', 404);
+  if (!(await eligibleCompanyUsers(entities, company, [user])).length) return failed('Empresa no disponible.', 404);
   let reminder = null;
   const empty = () => json({ ok: true, companyId: company.id, reminder: null });
   if (isDemoCompany(company)) {
     const demos = await retryRead(() => entities.MonthlyDocumentReminder.filter({ company_id: company.id, kind: 'demo' }, '-created_date', 1));
     if (demos[0]?.popup_user_ids?.includes(user.id)) return empty();
     reminder = demos[0]?.reminder ?? null;
-  } else if (!isSynthetic(company) && Number(today.slice(-2)) >= 3 && (await getConfig(entities))?.enabled === true) {
-    const period = getMonthlyReminder(today, company, null)?.period;
-    if (!period || (await findState(entities, company.id, period))?.popup_user_ids?.includes(user.id)) return empty();
-    const profile = await reviewedProfile(entities, company.id, today);
-    reminder = getMonthlyReminder(today, company, profile);
+  } else if (!isSynthetic(company)) {
+    const config = await getConfig(entities);
+    if (isProfileTest(config, company, user, today)) {
+      const demo = getMonthlyReminder(config.starts_on, company, null);
+      if (!demo) return empty();
+      const row = await findState(entities, company.id, stateKey({ ...demo, profileDemo: true }));
+      if (row?.popup_user_ids?.includes(user.id)) return empty();
+      reminder = row?.reminder ?? null;
+    } else if (Number(today.slice(-2)) >= 3 && regularEnabled(config, today)) {
+      const period = getMonthlyReminder(today, company, null)?.period;
+      if (!period || (await findState(entities, company.id, period))?.popup_user_ids?.includes(user.id)) return empty();
+      const profile = await reviewedProfile(entities, company.id, today);
+      reminder = getMonthlyReminder(today, company, profile);
+    }
   }
   if (!reminder) return empty();
   const result = await withCompanyLock(entities, company.id, clock, async () => {
@@ -209,17 +262,17 @@ async function claimPopup(entities, user, company, today, clock) {
 async function runSweep(entities, today, clock, send) {
   const config = await getConfig(entities);
   const day = Number(today.slice(-2));
-  if (!config?.enabled || day < 3 || day > 8) return json({ ok: true, state: 'paused_or_outside_window' });
+  if (!regularEnabled(config, today) || day < 3 || day > 8) return json({ ok: true, state: 'paused_or_outside_window' });
   const run = await withLease(entities.MonthlyDocumentReminderSettings, config.id, 'lock_token', 'lock_until', 180000, clock, async () => {
     const current = await optionalRecord(entities.MonthlyDocumentReminderSettings, config.id);
-    if (!current?.enabled) return { state: 'paused' };
+    if (!regularEnabled(current, today)) return { state: 'paused' };
     const sameDay = current.batch_date === today;
     if (sameDay && current.complete === true) return { state: 'done' };
     const cursor = sameDay ? current.batch_cursor : '';
     const assigned = await retryRead(() => entities.User.filter({ role: 'user', ...(cursor ? { id: { $gt: cursor } } : {}) }, 'id', BATCH_SIZE));
     const groups = new Map();
     for (const user of assigned) {
-      const companyId = user.company_id || user.data?.company_id;
+      const companyId = await selectedCompanyId(entities, user);
       if (!allowedId(companyId)) continue;
       if (!groups.has(companyId)) groups.set(companyId, []);
       groups.get(companyId).push(user);
@@ -228,7 +281,7 @@ async function runSweep(entities, today, clock, send) {
     for (const [companyId, users] of groups) {
       try {
         const company = await optionalRecord(entities.Company, companyId);
-        if (!company || isSynthetic(company) || !activeCompanyUsers(company, users).length) continue;
+        if (!company || isSynthetic(company) || !(await eligibleCompanyUsers(entities, company, users)).length) continue;
         const profile = await reviewedProfile(entities, companyId, today);
         const reminder = getMonthlyReminder(today, company, profile);
         if (!reminder) continue;
@@ -258,7 +311,7 @@ export async function handleMonthlyDocumentReminders({ request, makeClient, cloc
   });
   if (!allowedId(actor?.id) || isDisabled(actor)) return failed('Inicia sesión.', 401);
   const body = await request.json().catch(() => null);
-  if (!body || !['claim_popup', 'demo', 'scheduled_dispatch'].includes(body.action)) return failed('Solicitud no válida.', 400);
+  if (!body || !['claim_popup', 'demo', 'profile_demo', 'scheduled_dispatch'].includes(body.action)) return failed('Solicitud no válida.', 400);
   const { entities } = sdk.asServiceRole;
   const currentUser = await optionalRecord(entities.User, actor.id);
   const today = canaryDate(new Date(clock()));
@@ -270,12 +323,28 @@ export async function handleMonthlyDocumentReminders({ request, makeClient, cloc
   }
   if (!currentUser || currentUser.id !== actor.id || isDisabled(currentUser) ||
       emailKey(currentUser.email) !== emailKey(actor.email) || !allowedId(body.companyId)) return failed('Acceso no disponible.', 403);
-  if (body.action === 'demo' && !adminRoles.has(currentUser.role)) return failed('Prueba reservada a administración.', 403);
+  if (['demo', 'profile_demo'].includes(body.action) && !adminRoles.has(currentUser.role)) return failed('Prueba reservada a administración.', 403);
   if (body.action === 'claim_popup' && currentUser.role !== 'user') return failed('Aviso reservado a la cuenta de cliente.', 403);
 
   const company = await optionalRecord(entities.Company, body.companyId);
   if (!company || company.id !== body.companyId || company.activa === false) return failed('Empresa no disponible.', 404);
   if (body.action === 'claim_popup') return claimPopup(entities, currentUser, company, today, clock);
+  if (body.action === 'profile_demo') {
+    const config = await getConfig(entities);
+    if (!allowedId(config?.test_user_id) || normalizeMailbox(config.test_recipient) !== normalizeMailbox(currentUser.email)) {
+      return failed('Perfil de prueba no autorizado.', 403);
+    }
+    const testUser = await optionalRecord(entities.User, config.test_user_id);
+    if (!isProfileTest(config, company, testUser, today) || !(await eligibleCompanyUsers(entities, company, [testUser])).length) {
+      return failed('Perfil de prueba no autorizado.', 403);
+    }
+    const profile = await reviewedProfile(entities, company.id, today);
+    const reminder = getMonthlyReminder(config.starts_on, company, profile);
+    if (!reminder) return failed('La fecha de prueba no está disponible.', 422);
+    const delivery = await dispatchCompany(entities, company, [testUser], { ...reminder, demo: true, profileDemo: true }, send, clock);
+    if (!delivery) return failed('Ya hay una prueba en curso.', 409, 'delivery_busy');
+    return json({ ok: true, delivery, period: reminder.period, includeBank: reminder.includeBank });
+  }
   if (!isDemoCompany(company)) return failed('La prueba solo está disponible para la empresa ficticia autorizada.', 403);
   const clients = await retryRead(() => entities.User.filter({ email: DEMO_MAILBOX }, 'id', 2));
   if (clients.length !== 1 || !activeCompanyUsers(company, clients).length || normalizeMailbox(company.email) !== DEMO_MAILBOX) {

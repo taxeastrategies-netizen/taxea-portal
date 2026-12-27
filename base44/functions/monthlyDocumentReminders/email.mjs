@@ -20,7 +20,7 @@ function displayDate(value) {
 }
 
 export function monthlyReminderEmail(companyName, reminder) {
-  const { period, monthLabel, quarterLabel, reviewCutoff, target, includeBank, demo = false } = reminder;
+  const { period, monthLabel, quarterLabel, reviewCutoff, target, includeBank, demo = false, profileDemo = false } = reminder;
   const month = label(monthLabel) || label(period) || 'el mes anterior';
   const quarter = label(quarterLabel);
   const cutoff = quarter ? displayDate(reviewCutoff) : '';
@@ -28,7 +28,7 @@ export function monthlyReminderEmail(companyName, reminder) {
   const name = label(companyName);
   const subject = (demo ? '[PRUEBA] ' : '') + 'Recordatorio de Taxea Portal · Documentación de ' + month;
   const heading = 'Documentación de ' + month;
-  const badge = demo ? 'PRUEBA CON DATOS FICTICIOS' : 'Recordatorio mensual';
+  const badge = profileDemo ? 'PRUEBA EN TU PERFIL' : demo ? 'PRUEBA CON DATOS FICTICIOS' : 'Recordatorio mensual';
   const greeting = name ? 'Hola, ' + name + '.' : 'Hola.';
   const intro = 'Ya puedes subir a Taxea Portal la documentación del mes anterior para que tu asesor la revise.';
   const access = 'Entra con tu cuenta y usa los OCR para subir facturas. Puedes emitir las que tengas pendientes desde Facturas.';
