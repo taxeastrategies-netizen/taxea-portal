@@ -1,0 +1,265 @@
+import { activeCompanyUsers, canaryDate, getMonthlyReminder, getReminderRecipient, normalizeMailbox } from './domain.mjs';
+import { monthlyReminderEmail } from './email.mjs';
+
+const DEMO_COMPANY = 'TAXEA QA RECORDATORIOS DOCUMENTACIÓN';
+const DEMO_MAILBOX = 'taxeastrategies+qa-recc-2026@gmail.com';
+const CONFIG_KEY = 'document_reminders';
+const OCR_PATH = '/tax-accounting/lector-gastos';
+const BATCH_SIZE = 12;
+const allowedId = id => typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+const emailKey = value => String(value ?? '').trim().toLowerCase();
+const adminRoles = new Set(['admin', 'super_admin']);
+const unavailable = new Set(['eliminado','bloqueado','suspendido','inactivo','pendiente','deleted','disabled','blocked','suspended','inactive','pending']);
+const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' };
+const json = (body, status = 200) => Response.json(body, { status, headers });
+const failed = (error, status, code) => json({ ok: false, error, ...(code ? { code } : {}) }, status);
+export const httpStatus = error => Number(error?.response?.status ?? error?.status ?? 0);
+
+function isDisabled(actor) {
+  return [actor, actor?.data].some(part => part && (part.is_deleted === true || part.isPortalActive === false ||
+    unavailable.has(emailKey(part.status)) || unavailable.has(emailKey(part.accountAccessStatus))));
+}
+
+function isDemoCompany(company) {
+  return company?.activa === true && company.razon_social === DEMO_COMPANY &&
+    emailKey(company.owner_email) === DEMO_MAILBOX && getReminderRecipient(company) === DEMO_MAILBOX;
+}
+
+function isSynthetic(company) {
+  return /^taxea\s+(qa|prueba)\b/i.test(company?.razon_social || '') ||
+    /^(taxeastrategies\+qa(?:[-+.]|@)|.*@example\.(?:test|invalid)$)/i.test(emailKey(company?.owner_email));
+}
+
+async function optionalRecord(entity, id) {
+  try { return await entity.get(id); }
+  catch (error) {
+    if (httpStatus(error) === 404) return null;
+    throw error;
+  }
+}
+
+function withCompanyLock(entities, companyId, clock, work) {
+  return withLease(entities.Company, companyId, 'documentation_lock_token', 'documentation_lock_until', 120000, clock, work);
+}
+
+async function withLease(entity, id, key, until, ttl, clock, work) {
+  const token = crypto.randomUUID();
+  const acquired = await entity.updateMany({ id, $or: [{ [key]: { $in: [null, ''] } }, { [until]: { $lte: clock() } }] },
+    { $set: { [key]: token, [until]: clock() + ttl } });
+  if (Number(acquired?.updated) !== 1) return null;
+  try { return await work(); }
+  finally {
+    await entity.updateMany({ id, [key]: token }, { $set: { [key]: '', [until]: 0 } }).catch(() => {});
+  }
+}
+
+async function getConfig(entities) {
+  const configs = await entities.MonthlyDocumentReminderSettings.filter({ key: CONFIG_KEY }, 'id', 2);
+  return configs.length === 1 ? configs[0] : null;
+}
+
+async function reviewedProfile(entities, companyId, today) {
+  const rows = await entities.FiscalProfile.filter({ company_id: companyId, active: true, profileStatus: 'validado_asesor' }, '-effectiveFrom', 20);
+  return rows.find(row => row.company_id === companyId &&
+    (!row.effectiveFrom || row.effectiveFrom <= today) && (!row.fiscalYear || Number(row.fiscalYear) === Number(today.slice(0, 4))));
+}
+
+const stateKey = reminder => (reminder.demo ? 'demo:' : '') + reminder.period;
+
+async function reminderState(entities, company, reminder) {
+  const key = { company_id: company.id, period_key: stateKey(reminder) };
+  const existing = await entities.MonthlyDocumentReminder.filter(key, 'id', 2);
+  if (existing.length > 1) throw Error('Duplicate reminder state');
+  return existing[0] ?? await entities.MonthlyDocumentReminder.create({
+    ...key, kind: reminder.demo ? 'demo' : 'regular', reminder, email_status: 'pending', popup_user_ids: [], notification_user_ids: [],
+  });
+}
+
+function notificationMessage(reminder) {
+  const lines = [
+    'Sube las facturas recibidas y registra o emite las facturas pendientes de ' + reminder.monthLabel + '.',
+  ];
+  if (reminder.includeBank) lines.push('Revisa la sincronización de Tesorería o sube los extractos bancarios del mes.');
+  if (reminder.quarterLabel) {
+    lines.push('Cierre interno del ' + reminder.quarterLabel + ': se trabajará con lo recibido hasta el ' +
+      displayDay(reminder.reviewCutoff) + ' incluido.');
+    lines.push('Objetivo de Taxea: confeccionar y presentar los modelos antes del ' + displayDay(reminder.target) +
+      '. Consulta los plazos oficiales en Calendario y obligaciones.');
+  }
+  return lines.join(' ');
+}
+
+const displayDay = date => new Intl.DateTimeFormat('es-ES', { day: 'numeric', month: 'long', timeZone: 'UTC' })
+  .format(new Date(date + 'T12:00:00Z'));
+
+async function ensureNotification(entities, company, user, state, reminder) {
+  const notified = state.notification_user_ids ?? [];
+  if (notified.includes(user.id)) return;
+  const key = { company_id: company.id, destinatario_email: user.email, monthly_document_reminder_key: stateKey(reminder) };
+  const prior = await entities.Notification.filter(key, 'id', 1);
+  if (!prior.length) {
+    await entities.Notification.create({
+      ...key,
+      titulo: (reminder.demo ? '[PRUEBA] ' : '') + 'Documentación de ' + reminder.monthLabel,
+      mensaje: notificationMessage(reminder), tipo: 'aviso', leida: false, url_referencia: OCR_PATH,
+    });
+  }
+  const recipients = [...notified, user.id];
+  await entities.MonthlyDocumentReminder.update(state.id, { notification_user_ids: recipients });
+  state.notification_user_ids = recipients;
+}
+
+async function deliverMail(entities, company, state, reminder, send, clock) {
+  const prior = state.email_status;
+  if (prior === 'sent') return 'already_sent';
+  if (['reserved', 'uncertain', 'rejected'].includes(prior)) return prior;
+  const to = getReminderRecipient(company);
+  if (!to) return 'no_email';
+  const message = monthlyReminderEmail(company.razon_social || company.nombre_comercial || 'Empresa', reminder);
+  await entities.MonthlyDocumentReminder.update(state.id, { email_status: 'reserved', email_requested_at: new Date(clock()).toISOString() });
+  try {
+    const receipt = await send({ to, from_name: 'Taxea Strategies', subject: message.subject, body: message.html, text: message.text });
+    if (receipt?.error || receipt?.success === false) {
+      const error = Error('Provider rejected reminder');
+      Object.assign(error, { status: 422 });
+      throw error;
+    }
+  } catch (error) {
+    const status = httpStatus(error);
+    const next = status === 429 ? 'pending' : status >= 400 && status < 500 && status !== 408 ? 'rejected' : 'uncertain';
+    await entities.MonthlyDocumentReminder.update(state.id, { email_status: next }).catch(() => {});
+    return next;
+  }
+  await entities.MonthlyDocumentReminder.update(state.id, {
+    email_status: 'sent', email_completed_at: new Date(clock()).toISOString(),
+  }).catch(() => {});
+  return 'sent';
+}
+
+async function dispatchCompany(entities, company, users, reminder, send, clock) {
+  return withCompanyLock(entities, company.id, clock, async () => {
+    // Re-read the destination and current membership under the lease before external delivery.
+    const current = await optionalRecord(entities.Company, company.id);
+    if (!current || (reminder.demo ? !isDemoCompany(current) : isSynthetic(current))) return 'not_eligible';
+    if (reminder.includeBank && (current.regimen_fiscal !== company.regimen_fiscal || current.nif_cif !== company.nif_cif)) return 'pending';
+    const ids = [...new Set(users.map(user => user.id))];
+    const persisted = await entities.User.filter({ id: { $in: ids } }, 'id', ids.length + 1);
+    const clients = activeCompanyUsers(current, persisted);
+    if (!clients.length) return 'not_eligible';
+    const state = await reminderState(entities, current, reminder);
+    for (const user of clients) await ensureNotification(entities, current, user, state, reminder);
+    return deliverMail(entities, current, state, reminder, send, clock);
+  });
+}
+
+function demoDay(today) {
+  const [year, month] = today.split('-').map(Number);
+  const nextQuarter = Math.floor((month - 1) / 3) * 3 + 4;
+  const date = new Date(Date.UTC(year, nextQuarter - 1, 3, 10));
+  return canaryDate(date);
+}
+
+async function claimPopup(entities, user, company, today, clock) {
+  if (!activeCompanyUsers(company, [user]).length) return failed('Empresa no disponible.', 404);
+  let reminder = null;
+  if (isDemoCompany(company)) {
+    const demos = await entities.MonthlyDocumentReminder.filter({ company_id: company.id, kind: 'demo' }, '-created_date', 1);
+    reminder = demos[0]?.reminder ?? null;
+  } else if (!isSynthetic(company) && Number(today.slice(-2)) >= 3 && (await getConfig(entities))?.enabled === true) {
+    const profile = await reviewedProfile(entities, company.id, today);
+    reminder = getMonthlyReminder(today, company, profile);
+  }
+  if (!reminder) return json({ ok: true, companyId: company.id, reminder: null });
+  const result = await withCompanyLock(entities, company.id, clock, async () => {
+    const state = await reminderState(entities, company, reminder);
+    const seen = state.popup_user_ids ?? [];
+    if (seen.includes(user.id)) return { reminder: null };
+    await ensureNotification(entities, company, user, state, reminder);
+    await entities.MonthlyDocumentReminder.update(state.id, { popup_user_ids: [...seen, user.id] });
+    return { reminder };
+  });
+  if (!result) return failed('El aviso se está actualizando.', 409, 'delivery_busy');
+  return json({ ok: true, companyId: company.id, reminder: result.reminder });
+}
+
+async function runSweep(entities, today, clock, send) {
+  const config = await getConfig(entities);
+  const day = Number(today.slice(-2));
+  if (!config?.enabled || day < 3 || day > 8) return json({ ok: true, state: 'paused_or_outside_window' });
+  const run = await withLease(entities.MonthlyDocumentReminderSettings, config.id, 'lock_token', 'lock_until', 180000, clock, async () => {
+    const current = await optionalRecord(entities.MonthlyDocumentReminderSettings, config.id);
+    if (!current?.enabled) return { state: 'paused' };
+    const sameDay = current.batch_date === today;
+    if (sameDay && current.complete === true) return { state: 'done' };
+    const cursor = sameDay ? current.batch_cursor : '';
+    const assigned = await entities.User.filter({ role: 'user', ...(cursor ? { id: { $gt: cursor } } : {}) }, 'id', BATCH_SIZE);
+    const groups = new Map();
+    for (const user of assigned) {
+      const companyId = user.company_id || user.data?.company_id;
+      if (!allowedId(companyId)) continue;
+      if (!groups.has(companyId)) groups.set(companyId, []);
+      groups.get(companyId).push(user);
+    }
+    const counts = { seen: assigned.length, sent: 0, pending: 0, unavailable: 0 };
+    for (const [companyId, users] of groups) {
+      try {
+        const company = await optionalRecord(entities.Company, companyId);
+        if (!company || isSynthetic(company) || !activeCompanyUsers(company, users).length) continue;
+        const profile = await reviewedProfile(entities, companyId, today);
+        const reminder = getMonthlyReminder(today, company, profile);
+        if (!reminder) continue;
+        const status = await dispatchCompany(entities, company, users, reminder, send, clock);
+        if (status === 'sent') counts.sent++;
+        if (status === 'pending' || status === null) counts.pending++;
+        if (['uncertain', 'rejected', 'reserved', 'no_email'].includes(status)) counts.unavailable++;
+      } catch {
+        counts.pending++;
+      }
+    }
+    const complete = assigned.length < BATCH_SIZE;
+    await entities.MonthlyDocumentReminderSettings.update(config.id, {
+      batch_date: today, batch_cursor: assigned.at(-1)?.id || cursor || '', complete,
+    });
+    return { state: complete ? 'done' : 'continue', counts };
+  });
+  return json({ ok: true, ...(run ?? { state: 'running' }) });
+}
+
+export async function handleMonthlyDocumentReminders({ request, makeClient, clock = Date.now, sendEmail }) {
+  if (request.method !== 'POST') return failed('Método no permitido.', 405);
+  const sdk = makeClient(request);
+  const actor = await sdk.auth.me().catch(error => {
+    if (httpStatus(error) === 401 || httpStatus(error) === 403) return null;
+    throw error;
+  });
+  if (!allowedId(actor?.id) || isDisabled(actor)) return failed('Inicia sesión.', 401);
+  const body = await request.json().catch(() => null);
+  if (!body || !['claim_popup', 'demo', 'scheduled_dispatch'].includes(body.action)) return failed('Solicitud no válida.', 400);
+  const { entities } = sdk.asServiceRole;
+  const currentUser = await optionalRecord(entities.User, actor.id);
+  const today = canaryDate(new Date(clock()));
+  const send = sendEmail ?? (input => sdk.asServiceRole.integrations.Core.SendEmail(input));
+  if (body.action === 'scheduled_dispatch') {
+    const virtual = !currentUser && actor.is_service === true && /^service\+[a-f0-9-]+@no-reply\.base44\.com$/i.test(actor.email || '');
+    if (!virtual) return failed('La automatización requiere identidad de servicio.', 403);
+    return runSweep(entities, today, clock, send);
+  }
+  if (!currentUser || currentUser.id !== actor.id || isDisabled(currentUser) ||
+      emailKey(currentUser.email) !== emailKey(actor.email) || !allowedId(body.companyId)) return failed('Acceso no disponible.', 403);
+  if (body.action === 'demo' && !adminRoles.has(currentUser.role)) return failed('Prueba reservada a administración.', 403);
+  if (body.action === 'claim_popup' && currentUser.role !== 'user') return failed('Aviso reservado a la cuenta de cliente.', 403);
+
+  const company = await optionalRecord(entities.Company, body.companyId);
+  if (!company || company.id !== body.companyId || company.activa === false) return failed('Empresa no disponible.', 404);
+  if (body.action === 'claim_popup') return claimPopup(entities, currentUser, company, today, clock);
+  if (!isDemoCompany(company)) return failed('La prueba solo está disponible para la empresa ficticia autorizada.', 403);
+  const clients = await entities.User.filter({ email: DEMO_MAILBOX }, 'id', 2);
+  if (clients.length !== 1 || !activeCompanyUsers(company, clients).length || normalizeMailbox(company.email) !== DEMO_MAILBOX) {
+    return failed('La cuenta ficticia no está vinculada a la empresa de prueba.', 409);
+  }
+  const reminder = getMonthlyReminder(demoDay(today), company, null);
+  if (!reminder || !reminder.includeBank) return failed('La empresa ficticia necesita un encuadramiento mercantil.', 422);
+  const delivery = await dispatchCompany(entities, company, clients, { ...reminder, demo: true }, send, clock);
+  if (!delivery) return failed('Ya hay una prueba en curso.', 409, 'delivery_busy');
+  return json({ ok: true, delivery, period: reminder.period });
+}

@@ -124,6 +124,14 @@
         "write": false
       }
     },
+    "documentation_lock_token": {
+      "type": "string",
+      "rls": { "read": false, "write": false }
+    },
+    "documentation_lock_until": {
+      "type": "number",
+      "rls": { "read": false, "write": false }
+    },
     "reminder_delivery_lock_token": {
       "type": "string",
       "rls": {

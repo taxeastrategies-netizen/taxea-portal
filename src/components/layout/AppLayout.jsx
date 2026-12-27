@@ -19,10 +19,12 @@ import useShellScrollLock from '@/hooks/useShellScrollLock';
 import useCopyTextPreference from '@/hooks/useCopyTextPreference';
 import {allowsCopyText} from '@/lib/copyTextPreference.mjs';
 import TaxModelNoticeReceiver from '@/components/modelos/TaxModelNoticeReceiver';
+import MonthlyDocumentReminderReceiver from '@/components/modelos/MonthlyDocumentReminderReceiver';
 
 function AppLayoutInner({ user, company, isAdmin, isSuperAdmin, userRole, loadingCompany, refreshCompany }) {
   useShellScrollLock();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [clearedTaxPopupScope, setClearedTaxPopupScope] = useState('');
   const [subscription, setSubscription] = useState(null);
   const location = useLocation();
   const navigate = useNavigate();
@@ -67,6 +69,7 @@ function AppLayoutInner({ user, company, isAdmin, isSuperAdmin, userRole, loadin
   const isPortalLocked = !isAdmin && user && user.isPortalActive === false;
   const isOnLockedPath = PORTAL_LOCKED_PATHS.some(p => location.pathname === p);
   const canReceiveTaxNotices = !isAdmin && !impersonation && !isPortalLocked && !loadingCompany && Boolean(user?.id && company?.id);
+  const noticeScope = canReceiveTaxNotices ? `${user.id}:${company.id}` : '';
 
   // Redirigir usuarios con portal bloqueado
   useEffect(() => {
@@ -96,7 +99,8 @@ function AppLayoutInner({ user, company, isAdmin, isSuperAdmin, userRole, loadin
   return (
     <div ref={shellRef} data-copy-text={allowsCopyText(copyTextMode,navigation?.mobile)?'true':'false'} className="taxea-future-shell relative isolate flex h-screen overflow-hidden bg-background flex-col">
       <FutureBackdrop />
-      {canReceiveTaxNotices && <TaxModelNoticeReceiver key={`${user.id}:${company.id}:popup`} companyId={company.id} surface="popup" />}
+      {canReceiveTaxNotices && <TaxModelNoticeReceiver key={`${noticeScope}:popup`} companyId={company.id} surface="popup" completionKey={noticeScope} onFinished={setClearedTaxPopupScope} />}
+      {canReceiveTaxNotices && <MonthlyDocumentReminderReceiver key={`${noticeScope}:monthly-documents`} companyId={company.id} enabled={clearedTaxPopupScope === noticeScope} />}
       {impersonation && <div className="taxea-impersonation-safe-top"><ImpersonationBanner impersonation={impersonation} /></div>}
       <div className="relative z-10 flex flex-1 min-h-0 overflow-hidden">
         <Sidebar

@@ -33,6 +33,10 @@
     "url_referencia": {
       "type": "string"
     },
+    "monthly_document_reminder_key": {
+      "type": "string",
+      "rls": { "read": false, "write": false }
+    },
     "tax_delivery_batch_id": {
       "type": "string"
     }

@@ -1,0 +1,20 @@
+{
+  "name": "MonthlyDocumentReminderSettings",
+  "type": "object",
+  "properties": {
+    "key": { "type": "string", "enum": ["document_reminders"] },
+    "enabled": { "type": "boolean", "default": false },
+    "batch_date": { "type": "string" },
+    "batch_cursor": { "type": "string" },
+    "complete": { "type": "boolean" },
+    "lock_token": { "type": "string" },
+    "lock_until": { "type": "number" }
+  },
+  "required": ["key"],
+  "rls": {
+    "create": false,
+    "read": { "user_condition": { "role": "admin" } },
+    "update": false,
+    "delete": false
+  }
+}

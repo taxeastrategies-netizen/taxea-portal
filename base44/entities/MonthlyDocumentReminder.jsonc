@@ -1,0 +1,22 @@
+{
+  "name": "MonthlyDocumentReminder",
+  "type": "object",
+  "properties": {
+    "company_id": { "type": "string" },
+    "period_key": { "type": "string" },
+    "kind": { "type": "string", "enum": ["regular", "demo"] },
+    "reminder": { "type": "object", "additionalProperties": true },
+    "email_status": { "type": "string", "enum": ["pending", "reserved", "sent", "rejected", "uncertain"] },
+    "email_requested_at": { "type": "string" },
+    "email_completed_at": { "type": "string" },
+    "popup_user_ids": { "type": "array", "items": { "type": "string" } },
+    "notification_user_ids": { "type": "array", "items": { "type": "string" } }
+  },
+  "required": ["company_id", "period_key", "kind", "email_status"],
+  "rls": {
+    "create": false,
+    "read": { "user_condition": { "role": "admin" } },
+    "update": false,
+    "delete": false
+  }
+}

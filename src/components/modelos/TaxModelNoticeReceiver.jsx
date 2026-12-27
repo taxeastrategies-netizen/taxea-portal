@@ -6,7 +6,7 @@ import TaxModelNotice from './TaxModelNotice';
  * Claims each presentation surface once for the signed-in user on the server.
  * The layout mounts this receiver in a keyed user, company and surface scope.
  */
-export default function TaxModelNoticeReceiver({ companyId, surface }) {
+export default function TaxModelNoticeReceiver({ companyId, surface, completionKey, onFinished }) {
   const [documents, setDocuments] = useState([]);
   const inFlight = useRef(null);
 
@@ -22,16 +22,21 @@ export default function TaxModelNoticeReceiver({ companyId, surface }) {
         });
         const response = await inFlight.current;
         const notice = response?.data ?? response;
-        if (active && notice?.ok === true && notice.companyId === companyId && Array.isArray(notice.documents)) {
+        if (!active) return;
+        if (notice?.ok === true && notice.companyId === companyId && Array.isArray(notice.documents)) {
           setDocuments(notice.documents);
+          if (notice.documents.length) return;
         }
+        onFinished?.(completionKey);
       } catch (error) {
         const status = Number(error?.response?.status ?? error?.status);
         const code = error?.response?.data?.code ?? error?.data?.code;
         if (active && attempt < 4 && status === 409 && code === 'delivery_busy') {
           inFlight.current = null;
           retryTimer = window.setTimeout(() => claim(attempt + 1), 300 * (attempt + 1));
+          return;
         }
+        if (active) onFinished?.(completionKey);
       }
     }
 
@@ -40,7 +45,10 @@ export default function TaxModelNoticeReceiver({ companyId, surface }) {
       active = false;
       window.clearTimeout(retryTimer);
     };
-  }, [companyId, surface]);
+  }, [companyId, surface, completionKey, onFinished]);
 
-  return <TaxModelNotice surface={surface} documents={documents} onDismiss={() => setDocuments([])} />;
+  return <TaxModelNotice surface={surface} documents={documents} onDismiss={() => {
+    setDocuments([]);
+    onFinished?.(completionKey);
+  }} />;
 }
