@@ -72,6 +72,7 @@ export function financialRecordQuarter(item) {
   return date ? `T${Math.ceil(Number(date.slice(5, 7)) / 3)}` : null;
 }
 
+/** @param {any[]} items @param {{ year?: number | string, quarter?: string }} [period] */
 export function filterByPeriod(items, { year, quarter } = {}) {
   let result = items || [];
   if (year && year !== 'all') {

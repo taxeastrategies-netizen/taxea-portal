@@ -31,7 +31,7 @@ const TABS = [
 ];
 const EMPTY_BUNDLE = { items: [], documents: [], unlinkedDocuments: [], models: [], sources: [] };
 const EMPTY_FORM = {
-  modelCode: '303', period: 'T1', filingDeadline: '',
+  modelCode: '303', period: 'T1', fiscalYear: 0, filingDeadline: '',
   domicileDeadline: '', internalDeadline: '', state: 'pendiente_documentacion', result: 'pendiente',
   amount: '', comments: '', deadlineStatus: 'revisar',
 };
