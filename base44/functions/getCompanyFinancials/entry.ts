@@ -78,9 +78,9 @@ Deno.serve(async (req) => {
     const belongsToYear = (row, dateFields) => {
       if (requestedYear === null) return true;
       const explicitYear = Number(row?.anio);
-      if (Number.isInteger(explicitYear)) return explicitYear === requestedYear;
-      const date = dateFields.map(field => clean(row?.[field])).find(Boolean);
-      return Number(String(date || '').slice(0, 4)) === requestedYear;
+      if (Number.isInteger(explicitYear) && explicitYear >= 1000 && explicitYear <= 9999) return explicitYear === requestedYear;
+      const date = dateFields.map(field => clean(row?.[field])).find(value => /^\d{4}-\d{2}-\d{2}(?:$|[T ])/.test(value));
+      return Number(date?.slice(0, 4)) === requestedYear;
     };
     const yearInvoices = (rawInvoices || []).filter(row => belongsToYear(row, ['fecha_emision', 'fecha_operacion', 'created_date']));
     const fiscalHoldReasons = ['FISCAL_ADVISOR_REVIEW_PHASE1', 'FISCAL_POSTING_ERROR'];

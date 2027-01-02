@@ -113,15 +113,11 @@ function entryIntegrity(entry, rows) {
 
 export async function accountingData(svc, companyId, options = {}) {
   const selectedYear = Number(options.year) || null;
-  const entryQuery = selectedYear ? { companyId, ejercicio: selectedYear } : { companyId };
-  const lineQuery = selectedYear ? { companyId, ejercicio: selectedYear } : { companyId };
+  const entryQuery = selectedYear ? { companyId, ejercicio: { $in: [selectedYear, selectedYear - 1] } } : { companyId };
+  const entryLimit = selectedYear ? 200000 : 100000;
   const [entries, lines, accounts, invoices, payments, configurations, operations] = await Promise.all([
-    selectedYear
-      ? Promise.all([fetchAll(svc.entities.JournalEntry, entryQuery, 'entryNumber'), fetchAll(svc.entities.JournalEntry, { companyId, ejercicio: selectedYear - 1 }, 'entryNumber')]).then(pages => [...new Map(pages.flat().map(row => [row.id, row])).values()])
-      : fetchAll(svc.entities.JournalEntry, entryQuery, 'entryNumber'),
-    selectedYear
-      ? Promise.all([fetchAll(svc.entities.JournalEntryLine, lineQuery, 'journalEntryId'), fetchAll(svc.entities.JournalEntryLine, { companyId, ejercicio: selectedYear - 1 }, 'journalEntryId')]).then(pages => [...new Map(pages.flat().map(row => [row.id, row])).values()])
-      : fetchAll(svc.entities.JournalEntryLine, lineQuery, 'journalEntryId'),
+    fetchAll(svc.entities.JournalEntry, entryQuery, selectedYear ? 'id' : 'entryNumber', entryLimit),
+    fetchAll(svc.entities.JournalEntryLine, entryQuery, selectedYear ? 'id' : 'journalEntryId', entryLimit),
     fetchAll(svc.entities.AccountingAccount, { companyId }, 'code', 10000),
     options.includeBusinessData ? fetchAll(svc.entities.Invoice, { company_id: companyId }, 'created_date', 10000) : Promise.resolve([]),
     options.includeBusinessData ? fetchAll(svc.entities.InvoicePayment, { company_id: companyId }, 'created_date', 10000) : Promise.resolve([]),

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { reportingWindow, classifyObligations, civilDay, shiftDay } from '../src/lib/reportingPeriods.mjs';
+import { reportingWindow, reportingMonthWindows, classifyObligations, civilDay, shiftDay } from '../src/lib/reportingPeriods.mjs';
 import { buildFinanceDashboardModel, confirmEmptyReportingPeriod, reportingMetricSnapshot, bankObservation, bankFlows } from '../src/lib/financeDashboardModel.mjs';
 import { financeAlerts, financeInsights, deriveFinanceHealth } from '../src/lib/financeSignals.mjs';
 import { buildFinancePeriod, reportForWindow } from '../base44/functions/businessDashboardOperations/financePeriod.mjs';
@@ -121,9 +121,24 @@ equal([openQuarter.start, openQuarter.end], ['2026-10-01', '2026-11-01'], 'open 
 equal(reportingWindow('2028-02', new Date('2028-03-01T12:00:00Z')).end, '2028-02-29', 'February supports leap years');
 assert.throws(() => reportingWindow('2026-12', now), RangeError);
 assert.throws(() => reportingWindow('2026-T5', now), RangeError);
-assert.throws(() => reportingWindow('2025-10', now), RangeError);
+const rollover = new Date('2027-01-02T18:00:00Z');
+const priorYear = reportingWindow('2026', rollover, 'Atlantic/Canary');
+equal([priorYear.start, priorYear.end, priorYear.previous.start, priorYear.previous.end],
+  ['2026-01-01', '2026-12-31', '2025-01-01', '2025-12-31'], 'closed exercise compares complete calendar years');
+equal(reportingMonthWindows(priorYear).length, 12, 'historical exercise includes all twelve months');
+const priorQuarter = reportingWindow('2026-T4', rollover);
+equal([priorQuarter.start, priorQuarter.end, priorQuarter.previous.start, priorQuarter.previous.end],
+  ['2026-10-01', '2026-12-31', '2026-07-01', '2026-09-30'], 'previous quarter comparison preserves calendar boundaries');
+const priorFebruary = reportingWindow('2024-02', rollover);
+equal([priorFebruary.start, priorFebruary.end, priorFebruary.previous.start, priorFebruary.previous.end],
+  ['2024-02-01', '2024-02-29', '2024-01-01', '2024-01-31'], 'historical leap February compares against complete January');
+assert.throws(() => reportingWindow('2027-T2', rollover), RangeError);
+assert.throws(() => reportingWindow('2028', rollover), RangeError);
+assert.throws(() => reportingWindow('1999', rollover), RangeError);
 equal(buildFinancePeriod(data, { period: '2026-10', now }).current.profitAndLoss.totalIncome, 100, 'closed month reads the booked income');
 equal(buildFinancePeriod(data, { period: '2026-T4', now }).current.profitAndLoss.totalIncome, 100, 'quarter reads the booked income');
+equal(buildFinancePeriod(data, { period: '2026', now: rollover }).current.profitAndLoss.totalIncome, 100, 'previous exercise retains admitted ledger income after rollover');
+equal(buildFinancePeriod(data, { period: '2026', now: rollover }).monthly.length, 12, 'historical chart data spans the whole exercise');
 equal(buildFinancePeriod(data, { period: 'mtd', now }).current.profitAndLoss.totalIncome, 0, 'prior operations do not enter the current month');
 const laterIssued = { ...invoices[0], fecha_emision: '2026-11-01', fecha_operacion: '2026-10-10' };
 const postingDateModel = buildFinanceDashboardModel({ now, period: '2026-10', invoices: [laterIssued], invoiceDate: row => row.fecha_operacion });

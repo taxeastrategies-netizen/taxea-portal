@@ -10,18 +10,17 @@ import {
   Receipt, AlertCircle, Wallet, Calculator
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import NativeSelect from '@/components/ui/NativeSelect';
+import ReportingPeriodSelect, { reportingPeriodOptions } from '@/components/shared/ReportingPeriodSelect';
 import CashflowChart from '@/components/finance/CashflowChart';
 import { useFinancePeriod, useFinanceObligations } from '@/hooks/useFinanceReporting';
 import { buildFinanceDashboardModel, confirmEmptyReportingPeriod } from '@/lib/financeDashboardModel.mjs';
-import { classifyObligations, obligationOpen, daysBetween, civilDay } from '@/lib/reportingPeriods.mjs';
+import { classifyObligations, obligationOpen, daysBetween, civilDay, withinWindow } from '@/lib/reportingPeriods.mjs';
 import NoCompanyState from '@/components/ui/NoCompanyState';
 import { simpleQuarterIrpf } from '@/lib/simpleQuarterIrpf.mjs';
 import GastosPorCategoria from './GastosPorCategoria';
 import { calculateFinancialKPIs, getOutstandingAmount } from '@/lib/financialCore';
 import { useFinancialData } from '@/hooks/useFinancialData';
 
-const MONTHS_ES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 const formatPeriodDate = day => day.split('-').reverse().join('/');
 const fiscalInvoiceDate = invoice => invoice.fiscal_document_type === 'F2' && invoice.fecha_operacion
   ? invoice.fecha_operacion
@@ -29,32 +28,24 @@ const fiscalInvoiceDate = invoice => invoice.fiscal_document_type === 'F2' && in
 
 export default function TaxDashboard({ onNavigate }) {
   const { company, loadingCompany } = useOutletContext() || {};
+  const [selectedYear, setSelectedYear] = useState(null);
   const [selectedPeriod, setSelectedPeriod] = useState('mtd');
   const timeZone = company?.timezone === 'Atlantic/Canary' ? 'Atlantic/Canary' : 'Europe/Madrid';
   const today = civilDay(new Date(), timeZone);
   const currentYear = Number(today.slice(0, 4));
-  const currentMonth = Number(today.slice(5, 7));
-  const currentQuarter = Math.ceil(currentMonth / 3);
-  const monthOptions = MONTHS_ES.slice(0, currentMonth).map((month, index) => {
-    const monthNumber = index + 1;
-    return {
-      value: monthNumber === currentMonth ? 'mtd' : currentYear + '-' + String(monthNumber).padStart(2, '0'),
-      label: month + ' ' + currentYear + (monthNumber === currentMonth ? ' · en curso' : ''),
-    };
-  }).reverse();
-  const quarterOptions = Array.from({ length: currentQuarter }, (_, index) => {
-    const quarter = currentQuarter - index;
-    return {
-      value: currentYear + '-T' + quarter,
-      label: quarter + '.º trimestre ' + currentYear + (quarter === currentQuarter ? ' · en curso' : ''),
-    };
-  });
-  const period = selectedPeriod === 'ytd' || [...monthOptions, ...quarterOptions].some(option => option.value === selectedPeriod)
+  const year = selectedYear ?? currentYear;
+  const historical = year < currentYear;
+  const options = reportingPeriodOptions(year, today);
+  const period = [...options.months, ...options.quarters, options.annual].some(option => option.value === selectedPeriod)
     ? selectedPeriod
-    : 'mtd';
+    : historical ? options.annual.value : 'mtd';
+  const setYear = nextYear => {
+    setSelectedYear(nextYear === currentYear ? null : nextYear);
+    setSelectedPeriod(nextYear === currentYear ? 'mtd' : String(nextYear));
+  };
   const financialData = useFinancialData(company?.id);
   const { invoices, expenses, treasury, loading: finLoading } = financialData;
-  const calendar = useFinanceObligations(company?.id);
+  const calendar = useFinanceObligations(company?.id, historical ? year : undefined);
   const accounting = useFinancePeriod(company?.id, period);
   const obligations = calendar.data?.rows || [];
   const financials = useMemo(() => {
@@ -72,10 +63,11 @@ export default function TaxDashboard({ onNavigate }) {
   const quotes = quoteScope.companyId === company?.id ? quoteScope.rows : [];
   const [loading, setLoading] = useState(true);
   const fiscalProfile = calendar.data?.profile || null;
+  const irpfDay = historical ? financials.window.end : today;
   const irpf = useMemo(() => simpleQuarterIrpf({
-    invoices, expenses, companyId: company?.id, now: new Date(today + 'T12:00:00Z'), timeZone,
+    invoices, expenses, companyId: company?.id, now: new Date(irpfDay + 'T12:00:00Z'), timeZone,
     financialError: financialData.error,
-  }), [invoices, expenses, company?.id, today, timeZone, financialData.error]);
+  }), [invoices, expenses, company?.id, irpfDay, timeZone, financialData.error]);
   const irpfApplies = !['sociedad', 'asociacion_fundacion', 'entidad_publica'].includes(fiscalProfile?.entityType)
     && fiscalProfile?.irpfEstimation !== 'objetiva_modulos' && fiscalProfile?.model130ExemptionConfirmed !== true;
   const [supportError, setSupportError] = useState('');
@@ -97,8 +89,8 @@ export default function TaxDashboard({ onNavigate }) {
     const dates = classifyObligations(obligations, {horizon:15});
     const oblVencidas = dates.overdue;
     const factVencidas = financials.vencidas;
-    const gastosSinCat = expenses.filter(e => !e.categoria);
-    const factSinContabilizar = invoices.filter(i => i.estado_contable === 'pendiente');
+    const gastosSinCat = financials.filteredExpenses.filter(e => !e.categoria);
+    const factSinContabilizar = financials.filteredInvoices.filter(i => i.estado_contable === 'pendiente');
 
     const staticAlerts = [];
     if (oblVencidas.length > 0) staticAlerts.push({ tipo: 'rojo', texto: `${oblVencidas.length} obligación(es) fiscal(es) vencida(s) sin presentar.`, accion: 'obligaciones' });
@@ -123,10 +115,11 @@ export default function TaxDashboard({ onNavigate }) {
 
     const factPendientes = periodKPIs.emitidas.filter(i => ['pendiente', 'parcial', 'vencida'].includes(i.estado_cobro));
     const dates = classifyObligations(obligations);
-    const oblPendientes = obligations.filter(row => obligationOpen(row) && Number(row.fiscalYear) === currentYear);
+    const oblPendientes = obligations.filter(row => obligationOpen(row) && Number(row.fiscalYear) === year);
     const proxObl = dates.upcoming[0];
 
-    const quotesPendientes = quotes.filter(q => ['pendiente','enviado','borrador'].includes(q.estado) || !q.estado);
+    const quotesPendientes = quotes.filter(q => (!q.estado || ['pendiente','enviado','borrador'].includes(q.estado))
+      && (!historical || withinWindow(q.fecha_emision || q.fecha || q.created_date, financials.window, timeZone)));
     return {
       ingresos: financials.totalIngresos,
       gastos: financials.gastoTotal,
@@ -144,19 +137,19 @@ export default function TaxDashboard({ onNavigate }) {
       quotesPendientes: quotesPendientes.length,
       quotesPendientesImporte: quotesPendientes.reduce((s, q) => s + (q.total || q.importe_total || 0), 0),
     };
-  }, [obligations, quotes, currentYear, financials]);
+  }, [obligations, quotes, historical, year, financials, timeZone]);
 
   // Recent activity
   const recentActivity = useMemo(() => {
     const items = [
-      ...invoices.slice(0, 20).map(i => ({ tipo: 'factura', label: `Factura ${i.numero_factura || ''}`, sub: `${i.tipo === 'recibida' ? (i.proveedor_nombre || i.cliente_nombre || '—') : (i.cliente_nombre || i.proveedor_nombre || '—')} · ${i.total_factura?.toLocaleString('es-ES', { minimumFractionDigits: 2 })} €`, date: new Date(i.created_date), color: 'text-blue-500', bg: 'bg-blue-50', icon: FileText })),
-      ...expenses.slice(0, 10).map(e => ({ tipo: 'gasto', label: e.concepto || 'Gasto', sub: `${e.proveedor_cliente || '—'} · ${e.total?.toLocaleString('es-ES', { minimumFractionDigits: 2 })} €`, date: new Date(e.created_date), color: 'text-red-500', bg: 'bg-red-50', icon: TrendingDown })),
-      ...obligations.slice(0, 5).map(o => ({ tipo: 'obligacion', label: o.modelo?.replace('modelo_', 'Modelo ').replace(/_/g, ' '), sub: `${o.periodo || ''} · ${o.estado}`, date: new Date(o.created_date), color: 'text-amber-500', bg: 'bg-amber-50', icon: Calendar })),
+      ...(historical ? financials.filteredInvoices : invoices).slice(0, 20).map(i => ({ tipo: 'factura', label: `Factura ${i.numero_factura || ''}`, sub: `${i.tipo === 'recibida' ? (i.proveedor_nombre || i.cliente_nombre || '—') : (i.cliente_nombre || i.proveedor_nombre || '—')} · ${i.total_factura?.toLocaleString('es-ES', { minimumFractionDigits: 2 })} €`, date: new Date(historical ? fiscalInvoiceDate(i) : i.created_date), color: 'text-blue-500', bg: 'bg-blue-50', icon: FileText })),
+      ...(historical ? financials.filteredExpenses : expenses).slice(0, 10).map(e => ({ tipo: 'gasto', label: e.concepto || 'Gasto', sub: `${e.proveedor_cliente || '—'} · ${e.total?.toLocaleString('es-ES', { minimumFractionDigits: 2 })} €`, date: new Date(historical ? e.fecha : e.created_date), color: 'text-red-500', bg: 'bg-red-50', icon: TrendingDown })),
+      ...(!historical ? obligations : []).slice(0, 5).map(o => ({ tipo: 'obligacion', label: o.modelo?.replace('modelo_', 'Modelo ').replace(/_/g, ' '), sub: `${o.periodo || ''} · ${o.estado}`, date: new Date(o.created_date), color: 'text-amber-500', bg: 'bg-amber-50', icon: Calendar })),
     ];
     return items.sort((a, b) => b.date.getTime() - a.date.getTime()).slice(0, 8);
-  }, [invoices, expenses, obligations]);
+  }, [invoices, expenses, obligations, financials.filteredInvoices, financials.filteredExpenses, historical]);
 
-  if (loadingCompany || loading || finLoading || calendar.isLoading) return (
+  if (loadingCompany) return (
     <div className="flex items-center justify-center h-48">
       <div className="w-6 h-6 border-2 border-taxea-red border-t-transparent rounded-full animate-spin" />
     </div>
@@ -207,7 +200,7 @@ export default function TaxDashboard({ onNavigate }) {
           <Wallet className="w-4 h-4 text-blue-700" />
         </div>
         <div className="flex-1">
-          <p className="text-sm font-semibold text-blue-900">Fuente financiera: {treasury.balanceKnown === true ? 'banca sincronizada' : 'documentos contables'}</p>
+          <p className="text-sm font-semibold text-blue-900">Tesorería actual: {treasury.balanceKnown === true ? 'banca sincronizada' : 'documentos contables'}</p>
           <p className="text-xs text-blue-800 mt-0.5">
             {treasury.balanceKnown === true
               ? `${treasury.connectedAccounts} cuentas conectadas · ${fmt(treasury.availableCash)} € disponibles · ${treasury.unreconciledTransactions} movimientos pendientes de revisar`
@@ -224,26 +217,9 @@ export default function TaxDashboard({ onNavigate }) {
             {formatPeriodDate(financials.window.start)} – {formatPeriodDate(financials.window.end)}
           </p>
         </div>
-        <div className="flex w-full flex-col gap-1 sm:w-auto">
-          <label htmlFor="tax-dashboard-period" className="text-xs font-medium text-muted-foreground">Periodo contable</label>
-          <NativeSelect
-            id="tax-dashboard-period"
-            aria-label="Periodo contable"
-            value={period}
-            onChange={event => setSelectedPeriod(event.currentTarget.value)}
-            className="h-11 w-full rounded-lg border border-input bg-background px-3 text-sm text-foreground sm:w-64"
-          >
-            <optgroup label="Mes">
-              {monthOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-            </optgroup>
-            <optgroup label="Trimestre">
-              {quarterOptions.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-            </optgroup>
-            <option value="ytd">Acumulado del año {currentYear}</option>
-          </NativeSelect>
-        </div>
+        <ReportingPeriodSelect id="tax-dashboard" year={year} onYearChange={setYear} period={period} onPeriodChange={setSelectedPeriod} options={options} />
       </div>
-      {accounting.isLoading && <p role="status" className="text-xs text-muted-foreground">Cargando datos contables del periodo…</p>}
+      {loading || finLoading || calendar.isLoading || accounting.isLoading ? <p role="status" className="text-xs text-muted-foreground">Cargando datos del periodo…</p> : <>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-6 gap-3" aria-busy={accounting.isLoading}>
         <div onClick={() => onNavigate('ingresos-gastos')} className="bg-card border border-border rounded-xl p-4 cursor-pointer hover:border-taxea-red/30 hover:shadow-card-hover transition-all">
@@ -284,7 +260,7 @@ export default function TaxDashboard({ onNavigate }) {
           bg="bg-blue-400/10"
           onClick={() => onNavigate('obligaciones')}
         />
-        <div className="bg-card border border-border rounded-xl p-4" title={`Trimestre actual: ${formatPeriodDate(irpf.start)} – ${formatPeriodDate(irpf.end)}. Estimación orientativa: 20 % de (ingresos − gastos) del trimestre menos el IRPF retenido en sus facturas, mínimo cero.`}>
+        <div className="bg-card border border-border rounded-xl p-4" title={`Trimestre del indicador: ${formatPeriodDate(irpf.start)} – ${formatPeriodDate(irpf.end)}. Estimación orientativa: 20 % de (ingresos − gastos) del trimestre menos el IRPF retenido en sus facturas, mínimo cero.`}>
           <div className="w-8 h-8 rounded-lg flex items-center justify-center bg-violet-500/10 mb-2"><Calculator className="w-4 h-4 text-violet-500" /></div>
           <p className="text-lg font-bold text-foreground">{irpfApplies ? fmt(irpf.estimate) + ' €' : 'No aplica'}</p>
           <p className="text-xs text-muted-foreground mt-0.5">IRPF estimado · {irpf.quarter}T {irpf.year}</p>
@@ -349,10 +325,10 @@ export default function TaxDashboard({ onNavigate }) {
 
       {/* Main grid */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        <div className="lg:col-span-2"><CashflowChart invoices={invoices} expenses={expenses} financials={financials} /></div>
+        <div className="lg:col-span-2"><CashflowChart invoices={invoices} expenses={expenses} financials={financials} periodWindow={financials.window} invoiceDate={fiscalInvoiceDate} /></div>
 
         {/* Gastos por categoría */}
-        <GastosPorCategoria invoices={invoices} />
+        <GastosPorCategoria invoices={financials.filteredInvoices} />
       </div>
 
       {/* Bottom row */}
@@ -412,7 +388,7 @@ export default function TaxDashboard({ onNavigate }) {
         {/* Recent Activity */}
         <div className="lg:col-span-2 bg-card border border-border rounded-xl p-5 shadow-card">
           <div className="flex items-center justify-between mb-4">
-            <h3 className="font-jakarta font-semibold text-foreground">Actividad reciente</h3>
+            <h3 className="font-jakarta font-semibold text-foreground">{historical ? 'Actividad del periodo' : 'Actividad reciente'}</h3>
             <Activity className="w-4 h-4 text-muted-foreground" />
           </div>
           {recentActivity.length === 0 ? (
@@ -481,6 +457,7 @@ export default function TaxDashboard({ onNavigate }) {
         )}
       </div>
 
+      </>}
       {/* Quick Access Modules */}
       <div>
         <h3 className="font-jakarta font-semibold text-foreground mb-3">Acceso rápido</h3>

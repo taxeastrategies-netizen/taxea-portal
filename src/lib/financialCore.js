@@ -47,23 +47,39 @@ export function getOutstandingAmount(invoice) {
 
 // ── Filtrado por periodo ────────────────────────────────────────────────────
 
-/**
- * Filtra por ano y opcionalmente por trimestre.
- * Usa el campo `anio` si existe, sino lo deriva de la fecha.
- */
-export function filterByPeriod(items, { year = undefined, quarter = undefined } = {}) {
+function financialRecordDate(item) {
+  const values = [item?.fecha_emision, item?.fecha_operacion, item?.fecha, item?.created_date];
+  for (const value of values) {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:$|[T ])/.test(value.trim())) continue;
+    const civilDate = value.trim().slice(0, 10);
+    const parsed = new Date(`${civilDate}T00:00:00.000Z`);
+    if (Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === civilDate) return civilDate;
+  }
+  return '';
+}
+
+export function financialRecordYear(item) {
+  const storedYear = Number(item?.anio);
+  if (Number.isInteger(storedYear) && storedYear >= 1000 && storedYear <= 9999) return storedYear;
+  const date = financialRecordDate(item);
+  return date ? Number(date.slice(0, 4)) : null;
+}
+
+export function financialRecordQuarter(item) {
+  const quarter = String(item?.trimestre ?? '').trim().toUpperCase();
+  if (/^T[1-4]$/.test(quarter)) return quarter;
+  const date = financialRecordDate(item);
+  return date ? `T${Math.ceil(Number(date.slice(5, 7)) / 3)}` : null;
+}
+
+export function filterByPeriod(items, { year, quarter } = {}) {
   let result = items || [];
-  if (year) {
-    const y = parseInt(year);
-    result = result.filter(item => {
-      if (item.anio != null) return item.anio === y;
-      const fecha = item.fecha_emision || item.fecha;
-      if (!fecha) return false;
-      return new Date(fecha).getFullYear() === y;
-    });
+  if (year && year !== 'all') {
+    const requestedYear = Number(year);
+    result = result.filter(item => financialRecordYear(item) === requestedYear);
   }
   if (quarter && quarter !== 'all') {
-    result = result.filter(item => item.trimestre === quarter);
+    result = result.filter(item => financialRecordQuarter(item) === quarter);
   }
   return result;
 }

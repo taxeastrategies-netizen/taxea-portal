@@ -77,12 +77,12 @@ function KpiCard({ title, value, subtitle, icon: KpiIcon, color, bgColor, glowCo
   );
 }
 
-export default function KpiRow({ financials }) {
+export default function KpiRow({ financials, historical = false }) {
   const { totalIngresos, gastoTotal, beneficio, cashDisponible, cashSource, bankConnected, bankUnreconciled, burnRate, runway, ingresosDelta, sparkData: sd } = financials;
 
   const kpis = [
     {
-      title: 'Saldo bancario EUR',
+      title: 'Saldo bancario actual EUR',
       value: financials.bankKnown ? fmt(cashDisponible) : '—',
       subtitle: cashSource === 'bank' ? bankConnected + ' cuentas conectadas' : 'Sin saldo bancario verificable',
       icon: Wallet,
@@ -148,6 +148,7 @@ export default function KpiRow({ financials }) {
     },
     {
       title: 'Runway',
+      currentOnly: true,
       value: runway !== null ? `${runway.toFixed(1)} meses` : '—',
       subtitle: runway !== null ? `Burn rate ${fmt(burnRate)}/mes` : 'Requiere saldo y 28 días de salidas observadas',
       icon: Clock,
@@ -163,7 +164,7 @@ export default function KpiRow({ financials }) {
 
   return (
     <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3">
-      {kpis.map((kpi) => (
+      {kpis.filter(kpi => !historical || !kpi.currentOnly).map((kpi) => (
         <KpiCard key={kpi.title} {...kpi} />
       ))}
     </div>

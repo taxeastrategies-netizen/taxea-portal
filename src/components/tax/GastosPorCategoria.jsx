@@ -38,21 +38,18 @@ function fmt(n) {
 }
 
 export default function GastosPorCategoria({ invoices }) {
-  const currentYear = new Date().getFullYear();
-
   const data = useMemo(() => {
     const map = {};
 
-    // Solo facturas recibidas vía OCR con categoría asignada, del año actual
+    // El panel ya entrega las facturas activas del intervalo seleccionado.
     (invoices || [])
       .filter(i =>
         i.tipo === 'recibida' &&
-        i.categoria_gasto &&
-        (i.anio === currentYear || new Date(i.fecha_emision || i.created_date).getFullYear() === currentYear)
+        i.categoria_gasto
       )
       .forEach(i => {
         const cat = i.categoria_gasto;
-        map[cat] = (map[cat] || 0) + (i.base_imponible || 0);
+        map[cat] = (map[cat] || 0) + (Number(i.base_imponible) || 0);
       });
 
     return Object.entries(map)
@@ -63,7 +60,7 @@ export default function GastosPorCategoria({ invoices }) {
         label: CATEGORY_LABELS[cat] || cat,
         value,
       }));
-  }, [invoices, currentYear]);
+  }, [invoices]);
 
   const total = data.reduce((s, d) => s + d.value, 0);
 
@@ -74,13 +71,13 @@ export default function GastosPorCategoria({ invoices }) {
         <div className="w-7 h-7 bg-taxea-red/10 rounded-lg flex items-center justify-center">
           <Layers className="w-4 h-4 text-taxea-red" />
         </div>
-        <h3 className="font-jakarta font-semibold text-foreground">Gastos por categoría <span className="text-xs font-normal text-muted-foreground">{new Date().getFullYear()}</span></h3>
+        <h3 className="font-jakarta font-semibold text-foreground">Gastos por categoría</h3>
       </div>
 
       {data.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-10 text-center">
           <Layers className="w-9 h-9 text-muted-foreground/20 mb-2" />
-          <p className="text-xs text-muted-foreground">Sin facturas recibidas con categoría en {new Date().getFullYear()}</p>
+          <p className="text-xs text-muted-foreground">Sin facturas recibidas con categoría en este periodo</p>
         </div>
       ) : (
         <div className="flex flex-col sm:flex-row items-center gap-6">

@@ -6,6 +6,20 @@ const RULESET = 'taxea-fiscal-calendar-es-2026.09.09-v1';
 const VERIFIED_CALENDAR_YEAR = 2026;
 const clean = (value: unknown) => String(value ?? '').trim();
 const iso = (date: Date) => date.toISOString().slice(0, 10);
+const validYear = (year: unknown) => Number.isInteger(year) && Number(year) >= 2000 && Number(year) <= 2100;
+const upstreamStatus = (error: any) => Number(error?.status || error?.response?.status || error?.originalError?.response?.status || 500);
+
+function rateLimitResponse(error: any) {
+  const headers = error?.response?.headers || error?.originalError?.response?.headers;
+  const fromMessage = /\bretry after\s+(\d+)s\b/i.exec(clean(error?.message))?.[1];
+  const seconds = Number(headers?.get?.('retry-after') ?? headers?.['retry-after'] ?? fromMessage ?? 5);
+  const retryAfterSeconds = Number.isFinite(seconds) ? Math.max(1, Math.ceil(seconds)) : 5;
+  return Response.json({ error: 'Demasiadas consultas. Vuelve a intentarlo en unos segundos.', code: 'RATE_LIMITED', retryAfterSeconds }, {
+    status: 429,
+    headers: { 'Retry-After': String(retryAfterSeconds), 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' },
+  });
+}
+
 const normalizeCode = (value: unknown) => clean(value).toLowerCase().replace(/^modelo_/, '').replace(/_igic$/, '').replace(/\D/g, '');
 const normalizePeriod = (value: unknown) => {
   const raw = clean(value).toUpperCase().replace(/\s+/g, '');
@@ -236,18 +250,27 @@ Deno.serve(async (req) => {
     const companyId = clean(body.companyId || user.data?.company_id);
     if (!companyId) return Response.json({ error: 'companyId es obligatorio.' }, { status: 400 });
     const svc = base44.asServiceRole;
-    const company = await svc.entities.Company.get(companyId).catch(() => null);
+    const company = await svc.entities.Company.get(companyId).catch((error: any) => {
+      if (upstreamStatus(error) === 404) return null;
+      throw error;
+    });
     if (!company) return Response.json({ error: 'Empresa no encontrada.' }, { status: 404 });
     await authorize(svc,user, companyId, company);
     const action = clean(body.action || 'bundle');
-    const fiscalYear = Number(body.fiscalYear || new Date().getUTCFullYear());
-    if (fiscalYear < 2000 || fiscalYear > 2100) throw new PublicDomainError('Ejercicio fiscal no valido.');
+    const fiscalYear = Number(body.fiscalYear ?? new Date().getUTCFullYear());
+    if (!validYear(fiscalYear)) throw new PublicDomainError('Ejercicio fiscal no valido.', 400);
     const data = await loadBundle(svc, companyId);
     const calendar = buildCalendar(data, fiscalYear);
 
     if (action === 'bundle') {
       const now = new Date().toISOString();
-      return Response.json({ success: true, companyId, fiscalYear, generatedAt: now, ruleSetVersion: RULESET, verifiedCalendarYear: VERIFIED_CALENDAR_YEAR, profile: data.profile, activities: data.activities, models: calendar.activeModels, items: calendar.items, documents: calendar.documents, unlinkedDocuments: calendar.unlinkedDocuments, sources: SOURCES });
+      const years = [...new Set([fiscalYear,
+        ...data.obligations.map((row: any) => Number(row.anio || row.fiscal_year)),
+        ...data.periods.map((row: any) => Number(row.ejercicio)),
+        ...data.filings.map((row: any) => Number(row.ejercicio)),
+        ...calendar.documents.map((row: any) => row.detected.fiscalYear),
+      ].filter(validYear))].sort((a: number, b: number) => b - a);
+      return Response.json({ success: true, companyId, fiscalYear, years, generatedAt: now, ruleSetVersion: RULESET, verifiedCalendarYear: VERIFIED_CALENDAR_YEAR, profile: data.profile, activities: data.activities, models: calendar.activeModels, items: calendar.items, documents: calendar.documents, unlinkedDocuments: calendar.unlinkedDocuments, sources: SOURCES }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
 
     if (action === 'synchronize') {
@@ -380,6 +403,7 @@ Deno.serve(async (req) => {
 
     return Response.json({ error: 'Accion de calendario fiscal no soportada.' }, { status: 400 });
   } catch (error) {
+    if (upstreamStatus(error) === 429) return rateLimitResponse(error);
     return publicServiceFailure(error,'fiscalCalendarOperations');
   }
 });

@@ -2,7 +2,8 @@ import {invoiceEuroAmount,formatInvoiceMoney} from '@/lib/financialSourceTruth';
 import { invoiceTaxRateLabel } from '@/lib/invoiceTaxBreakdown';
 import { lazy, Suspense, useState, useEffect, useMemo, useRef } from 'react';
 import ProfessionalExportPanel from '@/components/libros/ProfessionalExportPanel';
-import { useOutletContext } from 'react-router-dom';
+import { useOutletContext, useSearchParams } from 'react-router-dom';
+import { exerciseYears } from '@/lib/exerciseYears.mjs';
 import NoCompanyState from '@/components/ui/NoCompanyState';
 import { base44 } from '@/api/base44Client';
 import { BookOpen, Download, FileText, Clock } from 'lucide-react';
@@ -39,7 +40,11 @@ export default function LibroRegistros() {
   const { company, isAdmin, loadingCompany, user } = useOutletContext() || {};
   const [activeTab, setActiveTab] = useState('ventas');
   const [filterTrimestre, setFilterTrimestre] = useState('all');
-  const [filterAnio, setFilterAnio] = useState(new Date().getFullYear().toString());
+  const currentYear = new Date().getFullYear();
+  const years = exerciseYears(currentYear);
+  const [searchParams] = useSearchParams();
+  const linkedYear = Number(searchParams.get('ejercicio'));
+  const [filterAnio, setFilterAnio] = useState(() => String(years.includes(linkedYear) ? linkedYear : currentYear));
   const { invoices, expenses, loading, error: financialError } = useFinancialData(company?.id, { year: filterAnio, includeTreasury: false });
   const [exporting, setExporting] = useState(false);
   const [exportingPDF, setExportingPDF] = useState(false);
@@ -53,8 +58,6 @@ export default function LibroRegistros() {
   const referenceKey = `${userId}:${companyId}:${filterAnio}`;
   const lastSnapshot = referenceState?.key === referenceKey ? referenceState.reference : null;
 
-  const currentYear = new Date().getFullYear();
-  const years = [currentYear, currentYear - 1, currentYear - 2].map(String);
 
   function inPeriod(item) {
     return filterTrimestre === 'all' || item.trimestre === filterTrimestre;
@@ -156,8 +159,8 @@ export default function LibroRegistros() {
       <PageHeader title="Libros de Registro" subtitle="Consulta y exportación informativa · Excel multipestaña">
         <div className="flex items-center gap-2 flex-wrap">
           <Select value={filterAnio} onValueChange={setFilterAnio} disabled={exporting}>
-            <SelectTrigger className="w-24 h-9"><SelectValue /></SelectTrigger>
-            <SelectContent>{years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}</SelectContent>
+            <SelectTrigger aria-label="Ejercicio" className="w-24 h-9"><SelectValue /></SelectTrigger>
+            <SelectContent>{years.map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}</SelectContent>
           </Select>
           <Select value={filterTrimestre} onValueChange={setFilterTrimestre}>
             <SelectTrigger className="w-28 h-9"><SelectValue placeholder="Trimestre" /></SelectTrigger>

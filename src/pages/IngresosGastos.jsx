@@ -13,7 +13,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Label } from '@/components/ui/label';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
-import { calculateFinancialKPIs } from '@/lib/financialCore';
+import { calculateFinancialKPIs, financialRecordQuarter } from '@/lib/financialCore';
+import { exerciseYears } from '@/lib/exerciseYears.mjs';
 import { useFinancialData, triggerFinancialRefresh } from '@/hooks/useFinancialData';
 import DataPagination from '@/components/ui/DataPagination';
 
@@ -51,7 +52,8 @@ export default function IngresosGastos() {
   const [filterTipo, setFilterTipo] = useState('all');
   const [filterTrimestre, setFilterTrimestre] = useState('all');
   const [filterCategoria, setFilterCategoria] = useState('all');
-  const [filterAnio, setFilterAnio] = useState(new Date().getFullYear().toString());
+  const currentYear = new Date().getFullYear();
+  const [filterAnio, setFilterAnio] = useState(() => String(currentYear));
   const { invoices, expenses, sourceTruth, loading: finLoading, error: finError, refresh } = useFinancialData(company?.id, { year: filterAnio, includeTreasury: false });
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -70,8 +72,7 @@ export default function IngresosGastos() {
     setPage(1);
   }, [search, filterTipo, filterTrimestre, filterCategoria, filterAnio, company?.id]);
 
-  const currentYear = new Date().getFullYear();
-  const years = [currentYear, currentYear - 1, currentYear - 2].map(String);
+  const years = exerciseYears(currentYear);
 
   // Items unificados: facturas (excluyendo anuladas) + expenses
   const items = useMemo(() => {
@@ -89,7 +90,7 @@ export default function IngresosGastos() {
         tipo_impuesto: inv.tipo_iva,
         cuota_impuesto: inv.cuota_iva,
         total: inv.total_factura,
-        trimestre: inv.trimestre,
+        trimestre: financialRecordQuarter(inv),
         estado: inv.estado_contable,
         categoria: inv.categoria_gasto || (inv.tipo === 'emitida' ? 'ventas_servicios' : 'otros'),
         numero_factura: inv.numero_factura,
@@ -108,8 +109,8 @@ export default function IngresosGastos() {
     }
     setSaving(true);
     try {
-      const year = new Date(form.fecha).getFullYear();
-      const month = new Date(form.fecha).getMonth() + 1;
+      const year = Number(form.fecha.slice(0, 4));
+      const month = Number(form.fecha.slice(5, 7));
       const trimestre = month <= 3 ? 'T1' : month <= 6 ? 'T2' : month <= 9 ? 'T3' : 'T4';
       const cuota = base * taxRate / 100;
       const enteredTotal = Number(form.total);
@@ -145,6 +146,7 @@ export default function IngresosGastos() {
       setEditing(null);
       setForm(EMPTY);
       mutationKeyRef.current = newMutationKey();
+      if (years.includes(year)) setFilterAnio(String(year));
       triggerFinancialRefresh();
     } catch (error) {
       console.error('Error guardando registro:', error);
@@ -231,7 +233,7 @@ export default function IngresosGastos() {
   const filtered = useMemo(() => items.filter(i => {
     const matchSearch = !search || i.concepto?.toLowerCase().includes(search.toLowerCase()) || i.proveedor_cliente?.toLowerCase().includes(search.toLowerCase());
     const matchTipo = filterTipo === 'all' || i.tipo === filterTipo;
-    const matchTrimestre = filterTrimestre === 'all' || i.trimestre === filterTrimestre;
+    const matchTrimestre = filterTrimestre === 'all' || financialRecordQuarter(i) === filterTrimestre;
     const matchCat = filterCategoria === 'all' || i.categoria === filterCategoria;
     return matchSearch && matchTipo && matchTrimestre && matchCat;
   }), [items, search, filterTipo, filterTrimestre, filterCategoria]);
@@ -250,29 +252,32 @@ export default function IngresosGastos() {
   const resultado = finKPIs.resultado;
   const margen = totalIngresos > 0 ? ((totalIngresos - totalGastos) / totalIngresos * 100).toFixed(1) : '0.0';
 
-  if ((loadingCompany && finLoading) || finLoading) return (
-    <div className="p-12 text-center"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" /><p className="mt-3 text-sm text-muted-foreground">Cargando ingresos y gastos…</p></div>
+  if (!company && loadingCompany) return (
+    <div role="status" className="p-12 text-center text-sm text-muted-foreground">Cargando ingresos y gastos…</div>
   );
-  if (!company && !loadingCompany) return <NoCompanyState pageName="Ingresos y Gastos" />;
-  if (finError) return (
-    <div className="rounded-xl border border-red-200 bg-red-50 p-8 text-center">
-      <p className="font-medium text-red-700">No se pudieron cargar los ingresos y gastos</p>
-      <p className="mt-1 text-sm text-red-600">{finError}</p>
-      <Button className="mt-4" variant="outline" onClick={refresh}>Reintentar</Button>
-    </div>
-  );
+  if (!company) return <NoCompanyState pageName="Ingresos y Gastos" />;
 
   return (
     <div>
-      <PageHeader title="Ingresos y Gastos" subtitle={`${filtered.length} registros · ${filterAnio}`}>
+      <PageHeader title="Ingresos y Gastos" subtitle={finLoading || finError ? `Ejercicio ${filterAnio}` : `${filtered.length} registros · ${filterAnio}`}>
         <Select value={filterAnio} onValueChange={setFilterAnio}>
-          <SelectTrigger className="w-24 h-9"><SelectValue /></SelectTrigger>
-          <SelectContent>{years.map(y => <SelectItem key={y} value={y}>{y}</SelectItem>)}</SelectContent>
+          <SelectTrigger aria-label="Ejercicio" className="w-24 h-9"><SelectValue /></SelectTrigger>
+          <SelectContent>{years.map(y => <SelectItem key={y} value={String(y)}>{y}</SelectItem>)}</SelectContent>
         </Select>
-        <Button onClick={() => { setEditing(null); setForm(EMPTY); setFormError(''); mutationKeyRef.current = newMutationKey(); setShowForm(true); }} className="bg-teal hover:bg-teal-dark h-9">
+        <Button disabled={finLoading || Boolean(finError)} onClick={() => { setEditing(null); setForm(EMPTY); setFormError(''); mutationKeyRef.current = newMutationKey(); setShowForm(true); }} className="bg-teal hover:bg-teal-dark h-9">
           <Plus className="w-4 h-4 mr-1.5" /> Nuevo registro
         </Button>
       </PageHeader>
+
+      {finError ? (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-8 text-center">
+          <p className="font-medium text-red-700">No se pudieron cargar los ingresos y gastos de {filterAnio}</p>
+          <p className="mt-1 text-sm text-red-600">{finError}</p>
+          <Button className="mt-4" variant="outline" onClick={refresh}>Reintentar</Button>
+        </div>
+      ) : finLoading ? (
+        <div role="status" className="p-12 text-center text-sm text-muted-foreground">Cargando ingresos y gastos de {filterAnio}…</div>
+      ) : <>
 
       {(operationNotice || sourceTruth?.suppressedDuplicateCount > 0 || sourceTruth?.reviewCandidateCount > 0) && (
         <div className="mb-4 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
@@ -307,7 +312,7 @@ export default function IngresosGastos() {
           <p className="text-lg font-jakarta font-bold text-foreground">{margen} %</p>
         </div>
         <div className="bg-card border border-border rounded-xl p-4 flex items-center justify-center">
-          <Link to="/tax-accounting/libros" className="text-xs text-primary font-medium flex items-center gap-1.5 hover:underline">
+          <Link to={`/tax-accounting/libros?ejercicio=${filterAnio}`} className="text-xs text-primary font-medium flex items-center gap-1.5 hover:underline">
             <BarChart3 className="w-4 h-4" /> Ver P&amp;L completo
           </Link>
         </div>
@@ -565,6 +570,7 @@ export default function IngresosGastos() {
           </div>
         </DialogContent>
       </Dialog>
+      </>}
     </div>
   );
 }

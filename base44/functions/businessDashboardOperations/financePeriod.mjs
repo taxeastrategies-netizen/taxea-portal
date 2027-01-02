@@ -1,5 +1,5 @@
 import { accountingData, buildReports } from './accountingReportEngine.ts';
-import { reportingWindow, withinWindow, civilDay } from './reportingPeriods.mjs';
+import { reportingWindow, reportingMonthWindows, withinWindow, civilDay } from './reportingPeriods.mjs';
 const money = value => Math.round((Number(value) || 0) * 100) / 100;
 const mergeById = arrays => [...new Map(arrays.flat().map(row => [row.id, row])).values()];
 
@@ -45,12 +45,15 @@ export function reportForWindow(data, window) {
 
 export function buildFinancePeriod(data, { period = '30d', now = new Date(), timeZone = 'Europe/Madrid' } = {}) {
   const window = reportingWindow(period, now, timeZone);
-  const monthly = Array.from({ length: 7 }, (_, index) => {
+  const windows = window.end.slice(0, 4) < civilDay(now, timeZone).slice(0, 4) ? reportingMonthWindows(window) : Array.from({ length: 7 }, (_, index) => {
     const date = new Date(window.end + 'T12:00:00Z');
     date.setUTCDate(1); date.setUTCMonth(date.getUTCMonth() - (6 - index));
     const start = date.toISOString().slice(0, 10);
     date.setUTCMonth(date.getUTCMonth() + 1); date.setUTCDate(0);
     const end = [date.toISOString().slice(0, 10), window.end].sort()[0];
+    return { start, end };
+  });
+  const monthly = windows.map(({ start, end }) => {
     const report = reportForWindow(data, { start, end });
     return { month: start.slice(0, 7), income: report.profitAndLoss.totalIncome, expenses: report.profitAndLoss.totalExpenses, result: report.profitAndLoss.result, includedEntries: report.includedEntries };
   });

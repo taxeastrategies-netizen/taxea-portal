@@ -7,7 +7,8 @@ import { format, subMonths, startOfMonth, endOfMonth } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { TrendingUp } from 'lucide-react';
 import { calculateFinancialKPIs } from '@/lib/financialCore';
-import { withinWindow, civilDay } from '@/lib/reportingPeriods.mjs';
+import { withinWindow, civilDay, reportingMonthWindows } from '@/lib/reportingPeriods.mjs';
+const issueDate = row => row.fecha_emision;
 
 function fmt(n) {
   return new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(n || 0);
@@ -31,19 +32,22 @@ const CustomTooltip = ({ active = false, payload = [], label = '' }) => {
   );
 };
 
-export default function CashflowChart({ invoices = [], expenses = [], financials }) {
-  const hasBankData = Boolean(financials?.bankKnown);
+export default function CashflowChart({ invoices = [], expenses = [], financials, periodWindow, invoiceDate = issueDate }) {
+  const hasBankData = Boolean(periodWindow ? financials?.bankActivityKnown : financials?.bankKnown);
   const data = useMemo(() => {
-    const months = Array.from({ length: 7 }, (_, i) => subMonths(new Date(), 6 - i));
-    return months.map(month => {
-      const window = { start: format(startOfMonth(month), 'yyyy-MM-dd'), end: [format(endOfMonth(month), 'yyyy-MM-dd'), civilDay(new Date())].sort()[0] };
-      const bankRows = (financials?.observation?.rows || []).filter(row => withinWindow(row.day, window));
-      const document = calculateFinancialKPIs(invoices.filter(row => withinWindow(row.fecha_emision, window)), expenses.filter(row => withinWindow(row.fecha, window)));
+    const windows = periodWindow ? reportingMonthWindows(periodWindow) : Array.from({ length: 7 }, (_, index) => {
+      const month = subMonths(new Date(), 6 - index);
+      return { start: format(startOfMonth(month), 'yyyy-MM-dd'), end: [format(endOfMonth(month), 'yyyy-MM-dd'), civilDay(new Date())].sort()[0] };
+    });
+    return windows.map(window => {
+      const month = new Date(window.start + 'T12:00:00');
+      const bankRows = (financials?.observation?.rows || []).filter(row => withinWindow(row.day, window, window.timeZone));
+      const document = calculateFinancialKPIs(invoices.filter(row => withinWindow(invoiceDate(row), window, window.timeZone)), expenses.filter(row => withinWindow(row.fecha, window, window.timeZone)));
       const ingresos = hasBankData ? bankRows.filter(row => row.signedAmount > 0).reduce((sum, row) => sum + row.signedAmount, 0) : document.baseIngresos;
       const gastos = hasBankData ? -bankRows.filter(row => row.signedAmount < 0).reduce((sum, row) => sum + row.signedAmount, 0) : document.baseGastos;
       return { mes: format(month, 'MMM', { locale: es }), Ingresos: Math.round(ingresos * 100) / 100, Gastos: Math.round(gastos * 100) / 100, Neto: Math.round((ingresos - gastos) * 100) / 100 };
     });
-  }, [invoices, expenses, financials, hasBankData]);
+  }, [invoices, expenses, financials, hasBankData, periodWindow, invoiceDate]);
 
   if (financials?.financialError) return <div role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-sm text-amber-900">Gráfico sin verificar: la fuente documental no está disponible. Actualiza los datos.</div>;
   return (
@@ -54,7 +58,7 @@ export default function CashflowChart({ invoices = [], expenses = [], financials
             <TrendingUp className="w-4 h-4 text-blue-500" />
           </div>
           <div>
-            <h3 className="text-sm font-semibold text-foreground">{hasBankData ? 'Movimientos bancarios · 7 meses' : 'Documentos registrados · 7 meses'}</h3>
+            <h3 className="text-sm font-semibold text-foreground">{hasBankData ? 'Movimientos bancarios' : 'Documentos registrados'} · {periodWindow ? 'Periodo seleccionado' : '7 meses'}</h3>
             <p className="text-xs text-muted-foreground">{hasBankData ? 'Entradas y salidas EUR disponibles; no es la PyG' : 'Bases de facturas y gastos; no es flujo de caja ni cierre contable'}</p>
           </div>
         </div>
@@ -98,9 +102,9 @@ export default function CashflowChart({ invoices = [], expenses = [], financials
           />
           <Tooltip content={<CustomTooltip />} />
           <ReferenceLine y={0} stroke="hsl(var(--border))" strokeDasharray="4 4" />
-          <Area type="monotone" dataKey="Ingresos" stroke="#3b82f6" strokeWidth={2} fill="url(#gradIngresos)" activeDot={{ r: 4, fill: '#3b82f6', stroke: '#fff', strokeWidth: 2 }} />
-          <Area type="monotone" dataKey="Gastos" stroke="#ef4444" strokeWidth={2} fill="url(#gradGastos)" activeDot={{ r: 4, fill: '#ef4444', stroke: '#fff', strokeWidth: 2 }} />
-          <Area type="monotone" dataKey="Neto" stroke="#10b981" strokeWidth={2.5} fill="url(#gradNeto)" activeDot={{ r: 4, fill: '#10b981', stroke: '#fff', strokeWidth: 2 }} strokeDasharray="0" />
+          <Area type="monotone" dataKey="Ingresos" stroke="#3b82f6" strokeWidth={2} fill="url(#gradIngresos)" dot={data.length === 1} activeDot={{ r: 4, fill: '#3b82f6', stroke: '#fff', strokeWidth: 2 }} />
+          <Area type="monotone" dataKey="Gastos" stroke="#ef4444" strokeWidth={2} fill="url(#gradGastos)" dot={data.length === 1} activeDot={{ r: 4, fill: '#ef4444', stroke: '#fff', strokeWidth: 2 }} />
+          <Area type="monotone" dataKey="Neto" stroke="#10b981" strokeWidth={2.5} fill="url(#gradNeto)" dot={data.length === 1} activeDot={{ r: 4, fill: '#10b981', stroke: '#fff', strokeWidth: 2 }} strokeDasharray="0" />
         </AreaChart>
       </ResponsiveContainer>
     </div>

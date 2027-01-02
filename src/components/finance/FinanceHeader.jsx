@@ -4,15 +4,9 @@ import { Button } from '@/components/ui/button';
 import { formatDistanceToNow } from 'date-fns';
 import { es } from 'date-fns/locale';
 import { cn } from '@/lib/utils';
+import ReportingPeriodSelect from '@/components/shared/ReportingPeriodSelect';
 
-const PERIODS = [
-  { id: '7d', label: '7 días' },
-  { id: '30d', label: '30 días' },
-  { id: '90d', label: '90 días' },
-  { id: '365d', label: '365 días' },
-];
-
-export default function FinanceHeader({ company, period, setPeriod, lastSync, loading, onRefresh }) {
+export default function FinanceHeader({ company, year, setYear, period, setPeriod, options, lastSync, loading, onRefresh }) {
   const companyName = company?.nombre_comercial || company?.razon_social || 'Mi Empresa';
 
   return (
@@ -50,22 +44,7 @@ export default function FinanceHeader({ company, period, setPeriod, lastSync, lo
 
       {/* Period selector + sync info */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center bg-secondary/60 rounded-xl p-1 gap-0.5">
-          {PERIODS.map(p => (
-            <button
-              key={p.id}
-              onClick={() => setPeriod(p.id)}
-              className={cn(
-                "px-3 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200",
-                period === p.id
-                  ? "bg-white dark:bg-card text-foreground shadow-sm"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {p.label}
-            </button>
-          ))}
-        </div>
+        <ReportingPeriodSelect id="finance-dashboard" year={year} onYearChange={setYear} period={period} onPeriodChange={setPeriod} options={options} />
 
         <div className="flex items-center gap-2 text-xs text-muted-foreground">
           <div className={cn("w-1.5 h-1.5 rounded-full", loading ? "bg-amber-400 animate-pulse" : "bg-emerald-400")} />

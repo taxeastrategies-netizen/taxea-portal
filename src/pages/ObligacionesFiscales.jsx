@@ -13,6 +13,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { AlertTriangle, CalendarDays, Clock3, FileCheck2, LayoutList, Plus, RefreshCw, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
+import { exerciseYears } from '@/lib/exerciseYears.mjs';
 import { MODELOS_AEAT } from '@/components/obligaciones/CalendarioAEAT';
 import KPIsObligaciones from '@/components/obligaciones/KPIsObligaciones';
 import VistaTimeline from '@/components/obligaciones/VistaTimeline';
@@ -28,8 +29,9 @@ const TABS = [
   { id: 'documentos', label: 'Documentos fiscales', icon: FileCheck2 },
   { id: 'cierre', label: 'Cierre trimestral', icon: ShieldCheck },
 ];
+const EMPTY_BUNDLE = { items: [], documents: [], unlinkedDocuments: [], models: [], sources: [] };
 const EMPTY_FORM = {
-  modelCode: '303', period: 'T1', fiscalYear: new Date().getFullYear(), filingDeadline: '',
+  modelCode: '303', period: 'T1', filingDeadline: '',
   domicileDeadline: '', internalDeadline: '', state: 'pendiente_documentacion', result: 'pendiente',
   amount: '', comments: '', deadlineStatus: 'revisar',
 };
@@ -48,7 +50,10 @@ export default function ObligacionesFiscales() {
   const companyId = company?.id;
   const currentYear = new Date().getFullYear();
   const [fiscalYear, setFiscalYear] = useState(currentYear);
-  const [bundle, setBundle] = useState(/** @type {any} */ ({ items: [], documents: [], unlinkedDocuments: [], models: [], sources: [] }));
+  const key = `${companyId}:${fiscalYear}`;
+  const [snapshot, setSnapshot] = useState(null);
+  const bundle = snapshot?.key === key ? snapshot.data : EMPTY_BUNDLE;
+  const [loadError, setLoadError] = useState(null);
   const [loading, setLoading] = useState(true);
   const [syncing, setSyncing] = useState(false);
   const [activeTab, setActiveTab] = useState('proximos');
@@ -59,11 +64,14 @@ export default function ObligacionesFiscales() {
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
   const synced = useRef(new Set());
+  const request = useRef(0);
   const role = String(user?.role || user?.data?.role || '').toLowerCase();
   const canManage = Boolean(isAdmin || ['admin', 'super_admin', 'advisor', 'asesor'].includes(role));
 
   const load = async ({ synchronize = false, quiet = false } = {}) => {
     if (!companyId) return;
+    const version = ++request.current;
+    setLoadError(null);
     if (!quiet) setLoading(true);
     try {
       if (synchronize) {
@@ -73,12 +81,16 @@ export default function ObligacionesFiscales() {
         if (!quiet && sync?.success) toast.success(`Calendario sincronizado: ${sync.created} nuevas y ${sync.updated} actualizadas.`);
       }
       const response = await base44.functions.invoke('fiscalCalendarOperations', { action: 'bundle', companyId, fiscalYear });
-      setBundle(response.data || { items: [], documents: [], unlinkedDocuments: [], models: [], sources: [] });
+      if (request.current === version) setSnapshot({ key, data: response.data || EMPTY_BUNDLE });
     } catch (error) {
-      toast.error(error?.response?.data?.error || error?.message || 'No se pudo cargar el calendario fiscal.');
+      if (request.current === version) setLoadError({
+        key, message: error?.response?.data?.error || error?.message || 'No se pudo cargar el calendario fiscal.',
+      });
     } finally {
-      setLoading(false);
-      setSyncing(false);
+      if (request.current === version) {
+        setLoading(false);
+        setSyncing(false);
+      }
     }
   };
 
@@ -87,10 +99,10 @@ export default function ObligacionesFiscales() {
       if (!loadingCompany) setLoading(false);
       return;
     }
-    const key = `${companyId}:${fiscalYear}`;
     const shouldSync = fiscalYear === currentYear && !synced.current.has(key);
     if (shouldSync) synced.current.add(key);
     load({ synchronize: shouldSync, quiet: true });
+    return () => { request.current += 1; };
   }, [companyId, fiscalYear, loadingCompany]);
 
   useEffect(() => {
@@ -163,8 +175,8 @@ export default function ObligacionesFiscales() {
       <PageHeader title="Calendario y obligaciones" subtitle="Calendario fiscal individual, vencimientos, domiciliaciones y justificantes">
         <div className="flex items-center gap-2">
           <Select value={String(fiscalYear)} onValueChange={value => setFiscalYear(Number(value))}>
-            <SelectTrigger className="w-24 h-9"><SelectValue /></SelectTrigger>
-            <SelectContent>{[currentYear - 2, currentYear - 1, currentYear, currentYear + 1].map(year => <SelectItem key={year} value={String(year)}>{year}</SelectItem>)}</SelectContent>
+            <SelectTrigger aria-label="Ejercicio" className="w-24 h-9"><SelectValue /></SelectTrigger>
+            <SelectContent>{exerciseYears(currentYear, { includeNext: true }).map(year => <SelectItem key={year} value={String(year)}>{year}</SelectItem>)}</SelectContent>
           </Select>
           <Button variant="outline" onClick={() => load({ synchronize: true })} disabled={syncing}>
             <RefreshCw className={cn('w-4 h-4 mr-2', syncing && 'animate-spin')} />Sincronizar
@@ -173,20 +185,20 @@ export default function ObligacionesFiscales() {
         </div>
       </PageHeader>
 
-      {bundle.profile && bundle.profile.profileStatus !== 'validado_asesor' && (
+      {snapshot?.key === key && bundle.profile && bundle.profile.profileStatus !== 'validado_asesor' && (
         <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-4 flex gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-700 shrink-0" />
           <div><p className="text-sm font-semibold text-amber-900">Perfil fiscal pendiente de validación</p><p className="text-xs text-amber-800 mt-0.5">El calendario refleja lo informado, pero el asesor debe confirmar territorio, actividades, regímenes y obligaciones antes de tomarlo como definitivo.</p></div>
         </div>
       )}
-      {!bundle.profile && (
+      {snapshot?.key === key && !bundle.profile && (
         <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 flex gap-3">
           <AlertTriangle className="w-5 h-5 text-red-700 shrink-0" />
           <div><p className="text-sm font-semibold text-red-900">Falta el perfil fiscal</p><p className="text-xs text-red-800 mt-0.5">No es seguro proponer obligaciones automáticamente hasta completar el Perfil fiscal de Contabilidad.</p></div>
         </div>
       )}
 
-      <KPIsObligaciones obligations={bundle.items} profile={bundle.profile} />
+      {snapshot?.key === key && <KPIsObligaciones obligations={bundle.items} profile={bundle.profile} />}
 
       <div className="flex gap-1 flex-wrap mb-5 bg-secondary/40 border border-border rounded-xl p-1">
         {TABS.map(tab => {
@@ -195,8 +207,13 @@ export default function ObligacionesFiscales() {
         })}
       </div>
 
-      {loading ? (
-        <div className="p-12 text-center"><div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin mx-auto" /></div>
+      {loadError?.key === key ? (
+        <div role="alert" className="rounded-xl border border-border p-5 text-sm">
+          <p>{loadError.message}</p>
+          <Button variant="outline" className="mt-3" onClick={() => load()}>Reintentar</Button>
+        </div>
+      ) : loading || snapshot?.key !== key ? (
+        <div role="status" className="p-12 text-center text-sm text-muted-foreground">Cargando obligaciones de {fiscalYear}…</div>
       ) : (
         <>
           {activeTab === 'proximos' && <div className="bg-card border border-border rounded-xl p-5"><ProximosVencimientos obligations={bundle.items} onEdit={openItem} /></div>}
@@ -268,4 +285,3 @@ export default function ObligacionesFiscales() {
     </div>
   );
 }
-

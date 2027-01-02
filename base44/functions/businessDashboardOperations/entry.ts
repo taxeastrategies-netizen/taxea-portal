@@ -11,6 +11,16 @@ const roleOf = (user: any) => clean(user?.role || user?.data?.role).toLowerCase(
 const privileged = (user: any) => ['admin', 'super_admin', 'advisor', 'asesor'].includes(roleOf(user));
 const dateOf = (row: any, fields: string[]) => fields.map((field) => clean(row?.[field])).find(Boolean) || '';
 const yearOf = (row: any, fields: string[]) => Number(row?.ejercicio || row?.anio || dateOf(row, fields).slice(0, 4)) || null;
+const validYear = (year: unknown) => Number.isInteger(year) && Number(year) >= 2000 && Number(year) <= 2100;
+const upstreamStatus = (error: any) => Number(error?.status || error?.response?.status || error?.originalError?.response?.status || 500);
+
+function retryAfterSeconds(error: any) {
+  const headers = error?.response?.headers || error?.originalError?.response?.headers;
+  const fromMessage = /\bretry after\s+(\d+)s\b/i.exec(clean(error?.message))?.[1];
+  const seconds = Number(headers?.get?.('retry-after') ?? headers?.['retry-after'] ?? fromMessage ?? 5);
+  return Number.isFinite(seconds) ? Math.max(1, Math.ceil(seconds)) : 5;
+}
+
 const isClosedInvoice = (invoice: any) => invoice?.anulada || ['cobrada', 'pagada', 'anulada', 'cancelada'].includes(clean(invoice?.estado_cobro || invoice?.estado).toLowerCase());
 const outstanding = (invoice: any) => {
   if (Number.isFinite(Number(invoice?.importe_pendiente))) return Math.max(0, money(invoice.importe_pendiente));
@@ -18,7 +28,10 @@ const outstanding = (invoice: any) => {
 };
 
 async function authorize(svc: any, user: any, companyId: string) {
-  const company = await svc.entities.Company.get(companyId).catch(() => null);
+  const company = await svc.entities.Company.get(companyId).catch((error: any) => {
+    if (upstreamStatus(error) === 404) return null;
+    throw error;
+  });
   if (!company) throw Object.assign(new Error('Empresa no encontrada.'), { status: 404 });
   const role = roleOf(user);
   const email = clean(user?.email).toLowerCase();
@@ -163,6 +176,10 @@ function activityFeed({ invoices, expenses, transactions, entries, laborDocs, do
 
 export function buildBusinessSummary(data: any, year: number, user: any = {}) {
   const report = buildReports(data.accounting, { year, scope: 'confirmed' });
+  const years = [...new Set([year, ...report.years,
+    ...data.invoices.map((row: any) => yearOf(row, ['fecha_emision', 'fecha', 'created_date'])),
+    ...data.expenses.map((row: any) => yearOf(row, ['fecha', 'created_date'])),
+  ].filter(validYear))].sort((a: number, b: number) => b - a);
   const quality = accountingQuality(data.accounting, data.invoices, year);
   const finance = financeSnapshot(data.invoices, year);
   const treasury = treasurySnapshot(data.bankAccounts, data.bankTransactions, year);
@@ -178,11 +195,15 @@ export function buildBusinessSummary(data: any, year: number, user: any = {}) {
     year,
     generatedAt: new Date().toISOString(),
     sourceErrors,
-    coverage: { complete: Object.keys(sourceErrors).length === 0, unavailableSources: Object.keys(sourceErrors) },
+    coverage: {
+      complete: Object.keys(sourceErrors).length === 0,
+      unavailableSources: Object.keys(sourceErrors),
+      ...(data.retryAfterSeconds ? { retryAfterSeconds: data.retryAfterSeconds } : {}),
+    },
     accounting: {
       pnl: { income: report.profitAndLoss.totalIncome, expenses: report.profitAndLoss.totalExpenses, result: report.profitAndLoss.result, margin: report.profitAndLoss.totalIncome ? Math.round((report.profitAndLoss.result / report.profitAndLoss.totalIncome) * 1000) / 10 : null },
       balance: { assets: report.balanceSheet.totalAssets, liabilities: report.balanceSheet.totalLiabilities, equity: report.balanceSheet.totalEquity, difference: report.balanceSheet.difference },
-      report: { includedEntries: report.includedEntries, excludedEntries: report.excludedEntries, pendingEntries: report.pendingEntriesInYear },
+      report: { years, includedEntries: report.includedEntries, excludedEntries: report.excludedEntries, pendingEntries: report.pendingEntriesInYear },
       quality,
       monthly: monthlyAccounting(data.accounting, year),
       source: 'asientos_confirmados_cuadrados',
@@ -224,9 +245,9 @@ Deno.serve(async (req) => {
     if ([user, user?.data].filter(Boolean).some(state => state.is_deleted === true || ['eliminado','bloqueado','suspendido'].includes(clean(state.status).toLowerCase()) || ['suspended','blocked','disabled','deleted'].includes(clean(state.accountAccessStatus).toLowerCase()))) return Response.json({ error: 'Cuenta no habilitada.' }, { status: 403 });
     const body = await req.json().catch(() => ({}));
     const companyId = clean(body.companyId || user.data?.company_id);
-    const year = Number(body.year || new Date().getUTCFullYear());
+    const year = Number(body.year ?? new Date().getUTCFullYear());
     if (!companyId) return Response.json({ error: 'companyId es obligatorio.' }, { status: 400 });
-    if (year < 2000 || year > 2100) return Response.json({ error: 'Ejercicio no valido.' }, { status: 400 });
+    if (!validYear(year)) return Response.json({ error: 'Ejercicio no valido.' }, { status: 400 });
     const action = clean(body.action || 'summary');
     if (!['summary', 'finance_period'].includes(action)) return Response.json({ error: 'Accion no soportada.' }, { status: 400 });
     const svc = base44.asServiceRole;
@@ -246,11 +267,17 @@ Deno.serve(async (req) => {
       return Response.json({ success: true, companyId, ...buildFinancePeriod(accounting, { period, now, timeZone }) }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     const sourceErrors: Record<string,string> = {};
+    let retryAfter = 0;
     const optional = async (name: string, query: any, sort: string, max: number) => {
       try { return await fetchAll(svc.entities[name], query, sort, max); }
-      catch { sourceErrors[name] = 'Source unavailable'; return []; }
+      catch (error) {
+        const limited = upstreamStatus(error) === 429;
+        if (limited) retryAfter = Math.max(retryAfter, retryAfterSeconds(error));
+        sourceErrors[name] = limited ? 'Rate limited' : 'Source unavailable';
+        return [];
+      }
     };
-    const [accounting, invoices, rawPayments, expenses, bankAccounts, bankTransactions, employees, absences, hrDocuments, laborDocs, payrolls, socialSecurity, tasks, errors, documents, notifications, postingOperations] = await Promise.all([
+    const [accounting, invoices, rawPayments, expenses, bankAccounts, bankTransactions, employees, absences, hrDocuments, laborDocs, payrolls, socialSecurity, tasks, errors, documents, notifications] = await Promise.all([
       accountingData(svc, companyId, { year, includeBusinessData: false }),
       fetchAll(svc.entities.Invoice, { company_id: companyId }, 'created_date', 100000),
       optional('InvoicePayment', { company_id: companyId }, 'created_date', 100000),
@@ -267,22 +294,25 @@ Deno.serve(async (req) => {
       optional('FiscalError', { company_id: companyId }, 'created_date', 100000),
       optional('Document', { company_id: companyId }, 'created_date', 100000),
       user.email ? optional('Notification', { company_id: companyId, destinatario_email: user.email }, '-created_date', 1000) : Promise.resolve([]),
-      optional('AccountingPostingOperation', { companyId }, '-created_date', 100000),
     ]);
-    const operationById = new Map((postingOperations || []).map(operation => [operation.id, operation]));
     const payments = (rawPayments || []).filter(payment => {
       if (payment.operation_status && payment.operation_status !== 'committed') return false;
       const operationId = clean(payment.accounting_operation_id);
-      return !operationId || operationById.get(operationId)?.status === 'committed';
+      return !operationId || accounting.operationById.get(operationId)?.status === 'committed';
     });
     const financialSources = reconcileFinancialSources(invoices, expenses);
     return Response.json({
       success: true,
       companyId,
       sourceTruth: financialSources.sourceTruth,
-      ...buildBusinessSummary({ accounting, invoices: financialSources.invoices, payments, expenses: financialSources.expenses, bankAccounts, bankTransactions, employees, absences, hrDocuments, laborDocs, payrolls, socialSecurity, tasks, errors, documents, notifications, sourceErrors }, year, user),
-    });
+      ...buildBusinessSummary({ accounting, invoices: financialSources.invoices, payments, expenses: financialSources.expenses, bankAccounts, bankTransactions, employees, absences, hrDocuments, laborDocs, payrolls, socialSecurity, tasks, errors, documents, notifications, sourceErrors, retryAfterSeconds: retryAfter }, year, user),
+    }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (error) {
+    const status = upstreamStatus(error);
+    if (status === 429) {
+      const retryAfter = retryAfterSeconds(error);
+      return Response.json({ error: 'Demasiadas consultas. Vuelve a intentarlo en unos segundos.', code: 'RATE_LIMITED', retryAfterSeconds: retryAfter }, { status, headers: { 'Retry-After': String(retryAfter), 'Cache-Control': 'private, no-store' } });
+    }
     console.error('[businessDashboardOperations]', error?.message || error);
     return Response.json({ error: error?.message || 'No se pudo construir el dashboard.' }, { status: error?.status || 500 });
   }

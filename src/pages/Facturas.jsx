@@ -27,6 +27,8 @@ import { triggerFinancialRefresh } from '@/hooks/useFinancialData';
 import useMobileViewport from '@/hooks/useMobileViewport';
 import MobileInvoiceList from '@/components/facturas/MobileInvoiceList';
 import DataPagination from '@/components/ui/DataPagination';
+import { exerciseYears } from '@/lib/exerciseYears.mjs';
+import { filterByPeriod, financialRecordQuarter, financialRecordYear } from '@/lib/financialCore';
 
 export default function Facturas() {
   const mobile = useMobileViewport();
@@ -161,42 +163,36 @@ export default function Facturas() {
 
   const activas = invoices.filter(i => !i.anulada);
 
-  const aniosDisponibles = useMemo(() => {
-    const years = new Set();
-    invoices.forEach(i => {
-      const y = i.anio || new Date(i.fecha_emision || i.created_date).getFullYear();
-      if (y) years.add(y);
-    });
-    return Array.from(years).sort((a, b) => b - a);
-  }, [invoices]);
+  const today = new Date();
+  const currentYear = today.getFullYear();
+  const currentQuarter = `T${Math.floor(today.getMonth() / 3) + 1}`;
+  const selectedQuarter = filterTrimestre === 'all' ? currentQuarter : filterTrimestre;
+  const quarterLabel = filterAnio === 'all' && filterTrimestre === 'all'
+    ? 'Trimestre actual'
+    : `${selectedQuarter}${filterAnio === 'all' ? ' · Todos los años' : ` · ${filterAnio}`}`;
+
+  const aniosDisponibles = useMemo(() => Array.from(new Set([
+    ...exerciseYears(currentYear),
+    ...invoices.map(financialRecordYear).filter(Boolean),
+  ])).sort((a, b) => b - a), [currentYear, invoices]);
 
   const kpis = useMemo(() => {
-    let tipo = activas.filter(i => i.tipo === filterTipo);
-    if (filterAnio !== 'all') {
-      tipo = tipo.filter(i => (i.anio || new Date(i.fecha_emision || i.created_date).getFullYear()) === parseInt(filterAnio));
-    }
-    const now = new Date();
-    const qMonth = now.getMonth();
-    const qNum = Math.floor(qMonth / 3);
-    const qStart = new Date(now.getFullYear(), qNum * 3, 1);
-    const qEnd = new Date(now.getFullYear(), qNum * 3 + 3, 0);
-    const esteT = tipo.filter(i => {
-      const d = new Date(i.fecha_emision || i.created_date);
-      return d >= qStart && d <= qEnd;
-    });
+    const tipo = filterByPeriod(activas.filter(i => i.tipo === filterTipo), { year: filterAnio });
+    const quarterYear = filterAnio === 'all' && filterTrimestre === 'all' ? currentYear : filterAnio;
+    const esteT = filterByPeriod(tipo, { year: quarterYear, quarter: selectedQuarter });
     const pendientes = tipo.filter(i => ['pendiente', 'parcial', 'vencida'].includes(i.estado_cobro));
     const vencidas = tipo.filter(i => i.estado_cobro === 'vencida');
     return {
       total: tipo.length,
       totalValor: tipo.reduce((s, i) => s + invoiceEuroAmount(i,'total_factura'), 0),
-      anios: new Set(tipo.map(i => i.anio || new Date(i.fecha_emision || i.created_date).getFullYear()).filter(Boolean)).size,
+      anios: new Set(tipo.map(financialRecordYear).filter(Boolean)).size,
       esteT: esteT.length,
       esteTValor: esteT.reduce((s, i) => s + invoiceEuroAmount(i,'total_factura'), 0),
       pendientes: pendientes.length,
       pendientesValor: pendientes.reduce((s, i) => s + invoiceEuroAmount(i,'importe_pendiente'), 0),
       vencidas: vencidas.length,
     };
-  }, [activas, filterTipo]);
+  }, [activas, filterTipo, filterAnio, filterTrimestre, currentYear, selectedQuarter]);
   const anuladas = invoices.filter(i => i.anulada);
   const lista = showAnuladas ? anuladas : activas;
 
@@ -207,8 +203,8 @@ export default function Facturas() {
       i.proveedor_nombre?.toLowerCase().includes(search.toLowerCase()) ||
       i.concepto?.toLowerCase().includes(search.toLowerCase());
     const matchEstado = filterEstado === 'all' || i.estado_contable === filterEstado;
-    const matchTrimestre = filterTrimestre === 'all' || i.trimestre === filterTrimestre;
-    const matchAnio = filterAnio === 'all' || (i.anio || new Date(i.fecha_emision || i.created_date).getFullYear()) === parseInt(filterAnio);
+    const matchTrimestre = filterTrimestre === 'all' || financialRecordQuarter(i) === filterTrimestre;
+    const matchAnio = filterAnio === 'all' || financialRecordYear(i) === Number(filterAnio);
     return matchSearch && matchEstado && matchTrimestre && matchAnio && i.tipo === filterTipo;
   });
   const pageSize = 50;
@@ -330,7 +326,7 @@ export default function Facturas() {
               <div className="w-7 h-7 bg-amber-500/10 rounded-lg flex items-center justify-center">
                 <TrendingUp className="w-3.5 h-3.5 text-amber-500" />
               </div>
-              <p className="text-xs font-medium text-muted-foreground">Este Trimestre</p>
+              <p className="text-xs font-medium text-muted-foreground">{quarterLabel}</p>
             </div>
             <p className="text-3xl font-bold text-foreground mb-1">{kpis.esteT}</p>
             <p className="text-xs text-muted-foreground">Valor: <span className="font-semibold text-foreground">{fmtNum(kpis.esteTValor)} €</span></p>
@@ -414,7 +410,7 @@ export default function Facturas() {
             </SelectContent>
           </Select>
           <Select value={filterAnio} onValueChange={setFilterAnio}>
-            <SelectTrigger className="w-36 h-9"><SelectValue placeholder="Año" /></SelectTrigger>
+            <SelectTrigger aria-label="Ejercicio" className="w-36 h-9"><SelectValue placeholder="Ejercicio" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="all">Todos los años</SelectItem>
               {aniosDisponibles.map(y => (
